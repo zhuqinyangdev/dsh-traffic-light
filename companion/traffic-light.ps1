@@ -649,9 +649,14 @@ function Repair-Window {
 }
 
 # drag by the header (position is only un-anchored when it actually moved)
+# Double-clicking the header raises the Harness window instead of dragging: the card is
+# always on top and tiny, so it is the natural "take me back to the app" spot.
 $head.Cursor = 'SizeAll'
+$head.ToolTip = '双击这里打开 Harness；按住拖动可移动窗口'
+[System.Windows.Controls.ToolTipService]::SetInitialShowDelay($head, 600) | Out-Null
 $head.Add_MouseLeftButtonDown({
     param($s, $e)
+    if ($e.ClickCount -ge 2) { Open-Harness; return }
     $beforeLeft = $win.Left
     $beforeTop = $win.Top
     try { $win.DragMove() } catch { }

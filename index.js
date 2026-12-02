@@ -1830,40 +1830,8 @@ const clientReports = []
     }),
   )
 
-  /* Forces one real Session into "just finished, not read yet" so the read-on-view path can be
-     exercised without waiting for a Turn to end: the panel-sentinel posts /read, the host marks
-     it, and the next state read must report `unread:0` for that id. */
-  const unreadPath = `${statePath}/debug/unread`
-  ctx.effect(() =>
-    ctx.webServer.register({
-      kind: 'exact',
-      path: unreadPath,
-      handler: async (req, res) => {
-        if (req.method !== 'POST') {
-          sendJson(res, 405, { error: 'method not allowed' })
-          return
-        }
-        const body = await jsonBody(req)
-        const id = body?.sessionId ? String(body.sessionId) : ''
-        if (!id || !lights.has(id)) {
-          sendJson(res, 404, { error: 'known sessionId required' })
-          return
-        }
-        const light = lights.get(id)
-        light.state = STATE.DONE
-        light.running = false
-        light.waiting = null
-        light.permission = null
-        light.completedAt = nowMs()
-        light.endedReason = null
-        readStore.forget(id)
-        recordProbe('debug-unread', { id: id.slice(-8) })
-        sendJson(res, 200, { ok: true, unread: light.completedAt > readStore.readAt(id) })
-      },
-    }),
-  )
 
-  /* Read-only diagnostics: what the `userQuestions` projection currently says for one
+/* Read-only diagnostics: what the `userQuestions` projection currently says for one
      session, so a lamp that stays yellow while the app shows a question can be explained. */
   const questionPath = `${statePath}/debug/question`
   ctx.effect(() =>

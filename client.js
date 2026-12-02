@@ -116,82 +116,6 @@ window.__ModuleLoader__.load({
 
     let appCtx = null
 
-    /* Which Session the app is actually showing. No client API exposes the current view, but a
-       Session-scoped Slot occupant receives the Session id as a standard prop, so a zero-sized
-       sentinel under the composer reports the live view. The poll below then treats "this
-       Session is on screen" as read, so opening a finished Session from the app's own session
-       list clears its lamp exactly like clicking it inside this panel. */
-    const view = { sessionId: null, visible: false }
-
-    const markViewed = (id) => {
-      try {
-        fetch('/api/traffic-light/state/read', {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ sessionId: String(id) }),
-        }).catch(() => {})
-      } catch {
-        /* the host keeps polling until the page goes away */
-      }
-    }
-
-    function ReadReporter(props) {
-      const sessionId = props && props.sessionId ? String(props.sessionId) : null
-      const nodeRef = React.useRef(null)
-      React.useEffect(() => {
-        if (!sessionId) return undefined
-        const node = nodeRef.current
-        /* The app keeps more than one conversation mounted (side tabs, the session that owns an
-           unsent draft). Each mount gets its own id, so only a sentinel that is really on screen
-           may claim the view — a hidden one must never overwrite the visible one, or "read"
-           would be posted for a conversation nobody is looking at. Unknown until the first
-           observer record: staying hidden for one frame is cheaper than a wrong read. */
-        const canObserve = Boolean(node) && typeof IntersectionObserver === 'function'
-        let intersecting = canObserve ? null : true
-        let observer = null
-        let reported = false
-        const sync = () => {
-          const hidden = typeof document !== 'undefined' && document.visibilityState === 'hidden'
-          const visible = intersecting === true && !hidden
-          if (visible) {
-            view.sessionId = sessionId
-            view.visible = true
-            if (!reported) {
-              reported = true
-              report('view-see', `session=${sessionId}`, sessionId)
-            }
-          } else if (view.sessionId === sessionId) {
-            view.sessionId = null
-            view.visible = false
-          }
-        }
-        if (canObserve) {
-          observer = new IntersectionObserver((records) => {
-            for (const record of records) intersecting = Boolean(record.isIntersecting)
-            sync()
-          })
-          observer.observe(node)
-        }
-        sync()
-        if (typeof document !== 'undefined') document.addEventListener('visibilitychange', sync)
-        return () => {
-          if (observer) observer.disconnect()
-          if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', sync)
-          if (view.sessionId === sessionId) {
-            view.sessionId = null
-            view.visible = false
-          }
-        }
-      }, [sessionId])
-      return React.createElement('span', {
-        ref: nodeRef,
-        'data-traffic-light-view': sessionId || '',
-        /* One pixel rather than zero: a zero-area target has no rectangle for
-           IntersectionObserver to intersect, and the sentinel would never become "visible". */
-        style: { display: 'block', width: 1, height: 1, overflow: 'hidden', pointerEvents: 'none' },
-      })
-    }
-
     const report = (kind, message, sessionId) => {
       try {
         fetch('/api/traffic-light/state/report', {
@@ -419,19 +343,6 @@ window.__ModuleLoader__.load({
               if (!alive) return
               setState(json)
               setOffline(false)
-              /* Looking at a Session is reading it. The list page navigates to the same view the
-                 panel would have opened, so this closes the gap left by "only lamp clicks are
-                 acknowledged": one POST per newly finished Session, not one per poll. */
-              const watched = view.sessionId
-              if (watched && view.visible) {
-                const entries = Array.isArray(json?.sessions) ? json.sessions : []
-                const seen = entries.find((entry) => entry && String(entry.id) === watched)
-                if (seen && seen.unread) {
-                  seen.unread = false
-                  report('view-read', `visible=${watched}`, watched)
-                  markViewed(watched)
-                }
-              }
               const focus = Array.isArray(json?.focus) ? json.focus : []
               const fresh = focus.filter((entry) => entry?.id && !focusedRef.current.has(`${entry.id}:${entry.at}`))
               if (fresh.length) {
@@ -445,7 +356,7 @@ window.__ModuleLoader__.load({
             })
         }
         tick()
-        report('client-boot', 'v8', null)
+        report('client-boot', 'v9', null)
         /* One-shot geometry probe: when someone reports "I cannot find the capsule", the host
            side can read this from /state instead of guessing from screenshots. */
         const geomProbe = setTimeout(() => {
@@ -893,16 +804,6 @@ window.__ModuleLoader__.load({
         ctx.effect(() =>
           ctx.slots.inject('shell.overlay', () =>
             ctx.slots.register({ name: 'shell.overlay', id: 'traffic-light', order: 400 }, TrafficLight),
-          ),
-        )
-        /* A Session-scoped seat is the only supported way to learn which conversation the app
-           is showing; the occupant draws nothing and only reports the id it was handed. */
-        ctx.effect(() =>
-          ctx.slots.inject('conversation.composer.dock', () =>
-            ctx.slots.register(
-              { name: 'conversation.composer.dock', id: 'traffic-light:view', order: 9999 },
-              ReadReporter,
-            ),
           ),
         )
       },

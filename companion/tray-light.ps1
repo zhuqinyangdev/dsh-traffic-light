@@ -48,6 +48,8 @@ $script:desktopUrl = "$script:stateUrl/desktop"
 $script:focusUrl = "$script:stateUrl/focus"
 $script:focusAckUrl = "$script:stateUrl/focus/ack"
 $script:waitingList = @()
+# last /state payload: the context menu reads the switch positions from it
+$script:lastData = $null
 $script:failures = 0
 $script:bootAt = Get-Date
 $script:iconSig = ''
@@ -237,6 +239,8 @@ $script:tray.Visible = $true
 $menu = New-Object System.Windows.Forms.ContextMenuStrip
 $miWaiting = $menu.Items.Add('跳到等待中的会话')
 $miCard = $menu.Items.Add('显示桌面小窗')
+$miEdge = $menu.Items.Add('屏幕边缘提醒')
+$miEdge.CheckOnClick = $true
 $miOpen = $menu.Items.Add('打开 Harness')
 $miRead = $menu.Items.Add('全部已读')
 [void]$menu.Items.Add('-')
@@ -250,9 +254,24 @@ $miQuit.add_Click({
 $script:miWaiting = $miWaiting
 $script:tray.ContextMenuStrip = $menu
 
-$menu.add_Opening({ Update-WaitingMenu })
+$menu.add_Opening({
+    Update-WaitingMenu
+    # Reflect the host's own view: the process may have been restarted or switched off elsewhere.
+    $data = $script:lastData
+    if ($null -ne $data -and $null -ne $data.desktop -and $null -ne $data.desktop.edge) {
+        $script:miEdge.Checked = [bool]$data.desktop.edge.running
+    }
+})
 
 $miCard.add_Click({ Open-Card })
+
+# Same switch as the overlay panel and the card menu; the host persists the choice.
+$script:miEdge = $miEdge
+$miEdge.add_Click({
+    $action = 'edge-close'
+    if ($script:miEdge.Checked) { $action = 'edge' }
+    try { Invoke-Post $script:desktopUrl @{ action = $action } | Out-Null } catch { }
+})
 
 $miOpen.add_Click({ Open-Harness })
 
@@ -307,6 +326,7 @@ $script:timer.add_Tick({
     try {
         $data = Invoke-State
         $script:failures = 0
+        $script:lastData = $data
     } catch {
         # The host is gone (or restarting): three misses in a row and the lamp disappears.
         # During the host's own boot the web server is briefly unreachable; quitting then is

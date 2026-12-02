@@ -654,9 +654,11 @@ window.__ModuleLoader__.load({
         ? ''
         : edge.enabled === false
           ? '屏幕边缘提醒已在配置里关闭'
-          : edge.running
-            ? '完成时绿光、等人时红光'
-            : '屏幕边缘提醒已关闭'
+          : edge.pref === false
+            ? '屏幕边缘提醒已关闭（点「开启提醒」恢复）'
+            : edge.running
+              ? '完成时绿光、等人时红光'
+              : '屏幕边缘提醒正在启动…'
       const desktopFooter = desktop
         ? React.createElement(
             'div',

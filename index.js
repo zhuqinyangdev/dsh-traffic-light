@@ -223,6 +223,65 @@ function dataDir() {
   return base ? join(base, '.traffic-light') : join(tmpdir(), 'dsh-traffic-light')
 }
 
+/* Preferences live next to the card's own saved geometry (%LOCALAPPDATA%\dsh-traffic-light),
+   not in the temp fallback the read-state uses: a temporary folder gets cleaned up, and
+   "I turned the glow off" has to survive that. */
+function prefDir() {
+  const local = process.env.LOCALAPPDATA
+  return local ? join(local, 'dsh-traffic-light') : dataDir()
+}
+
+/* Preferences the user flips from the UI (panel footer, card menu, tray menu). The bundle
+   config is the default; this file remembers the last click so a switch stays off across
+   reloads, restarts and supervisor respawns. */
+class PrefStore {
+  constructor(dir) {
+    this.dir = dir
+    this.file = join(dir, 'prefs.json')
+    this.values = {}
+    this.timer = null
+    this.load()
+  }
+
+  load() {
+    try {
+      const raw = JSON.parse(readFileSync(this.file, 'utf8'))
+      if (raw && typeof raw === 'object') this.values = { ...raw }
+    } catch {
+      /* first run: no preferences yet */
+    }
+  }
+
+  get(key, fallback) {
+    const value = this.values[key]
+    return value === undefined ? fallback : value
+  }
+
+  set(key, value) {
+    this.values[key] = value
+    this.schedule()
+  }
+
+  schedule() {
+    if (this.timer) return
+    this.timer = setTimeout(() => {
+      this.timer = null
+      try {
+        mkdirSync(this.dir, { recursive: true })
+        writeFileSync(this.file, JSON.stringify({ version: 1, ...this.values }))
+      } catch {
+        /* best effort: losing a toggle is better than breaking the host */
+      }
+    }, 250)
+  }
+
+  dispose() {
+    if (!this.timer) return
+    clearTimeout(this.timer)
+    this.timer = null
+  }
+}
+
 export const inject = ['webServer']
 
 export function apply(ctx, rawConfig) {
@@ -267,6 +326,10 @@ const clientReports = []
      Each row removes itself after `seconds`; nothing else in the plugin reads this list. */
   const debugLights = []
   const readStore = new ReadStore(dataDir())
+  const prefs = new PrefStore(prefDir())
+  /* The screen-edge glow is on by default; the config can forbid it outright, and the user
+     can switch it off from the UI. Both must agree before a process is spawned. */
+  const edgeAllowed = () => windowConfig.edgeGlow !== false && prefs.get('edgeGlow', true) !== false
   const startedAt = nowMs()
   const companion = {
     handle: null,
@@ -1338,6 +1401,8 @@ const clientReports = []
            is closed, and never takes focus or clicks (the strips are click-through). */
         edge: {
           enabled: windowConfig.edgeGlow !== false,
+          /* The user's own switch, independent of the config default. */
+          pref: prefs.get('edgeGlow', true) !== false,
           launched: edge.launched,
           running: Boolean(edge.handle),
           lastExit: edge.lastExit,
@@ -1551,6 +1616,7 @@ const clientReports = []
           return
         }
         if (action === 'edge') {
+          prefs.set('edgeGlow', true)
           edge.closedAt = 0
           edge.attempts = 0
           launchEdge()
@@ -1558,6 +1624,7 @@ const clientReports = []
           return
         }
         if (action === 'edge-close') {
+          prefs.set('edgeGlow', false)
           try {
             edge.handle?.terminate?.()
           } catch {
@@ -2082,7 +2149,7 @@ const clientReports = []
      task finished" is exactly the moment the user is looking somewhere else. */
   const launchEdge = () => {
     if (edge.handle) return
-    if (windowConfig.edgeGlow === false) return
+    if (!edgeAllowed()) return
     const at = nowMs()
     if (at - edge.lastLaunchAt < 1500) return
     edge.lastLaunchAt = at
@@ -2137,7 +2204,7 @@ const clientReports = []
           const code = Number(outcome?.exitCode)
           const lived = nowMs() - (edge.startedAt ?? 0)
           const retryable = code === 3 || (code === 1 && lived < 5000)
-          if (retryable && edge.attempts < 2 && windowConfig.edgeGlow !== false) {
+          if (retryable && edge.attempts < 2 && edgeAllowed()) {
             edge.attempts += 1
             edge.lastLaunchAt = 0
             setTimeout(() => {
@@ -2175,6 +2242,8 @@ const clientReports = []
     } catch {
       /* already gone */
     }
+    readStore.dispose()
+    prefs.dispose()
   })
 
   ctx.effect(() => {
@@ -2413,7 +2482,7 @@ const clientReports = []
       tray.attempts = 0
       launchTray()
     }
-    if (windowConfig.edgeGlow !== false && !edge.handle && at - edge.closedAt > 10 * 60_000 && at >= supervisor.edgeAt) {
+    if (edgeAllowed() && !edge.handle && at - edge.closedAt > 10 * 60_000 && at >= supervisor.edgeAt) {
       supervisor.edgeAt = at + 20_000
       edge.attempts = 0
       launchEdge()

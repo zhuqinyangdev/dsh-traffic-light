@@ -76,6 +76,8 @@ $script:stopping = $false
 $script:ready = $false
 $script:rowMetas = @{}
 $script:lastSig = $null
+# last /state payload, so the context menu can show the current switch positions
+$script:lastData = $null
 # per-row controls that the title-width splitter has to resize in place
 $script:rowLabels = @{}
 $script:rowCols = @{}
@@ -639,6 +641,20 @@ $miRead.Header = '全部已读'
 $miRead.Add_Click({ try { Invoke-Post $readUrl @{ all = $true } } catch { } })
 $menu.Items.Add($miRead) | Out-Null
 
+# Same switch as the overlay panel: the glow is on by default and the click sticks (the host
+# remembers it in prefs.json), so turning it off survives reloads and respawns.
+$script:miEdge = New-Object System.Windows.Controls.MenuItem
+$script:miEdge.Header = '屏幕边缘提醒'
+$script:miEdge.IsCheckable = $true
+$script:miEdge.ToolTip = '任务完成时屏幕四边绿光、有人等你时红光；一动鼠标键盘 3 秒后自动停'
+$script:miEdge.Add_Click({
+    param($s, $e)
+    $action = 'edge-close'
+    if ($s.IsChecked) { $action = 'edge' }
+    try { Invoke-Post ($stateUrl + '/desktop') @{ action = $action } } catch { }
+})
+$menu.Items.Add($script:miEdge) | Out-Null
+
 $miReanchor = New-Object System.Windows.Controls.MenuItem
 $miReanchor.Header = '回到右下角'
 $miReanchor.Add_Click({
@@ -734,6 +750,12 @@ $script:flashTimer.Add_Tick({
 })
 
 function Render($data) {
+    $script:lastData = $data
+    # Keep the menu checkmark in step with the host: WPF's ContextMenu has no Opening event, so
+    # sync it here (Render runs every poll, always before the user can open the menu).
+    if ($null -ne $script:miEdge -and $null -ne $data.desktop -and $null -ne $data.desktop.edge) {
+        $script:miEdge.IsChecked = [bool]$data.desktop.edge.running
+    }
     $sessions = @($data.sessions)
     $visible = @($sessions | Where-Object { $_.color -ne 'grey' -or $_.unread })
 

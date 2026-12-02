@@ -5,6 +5,9 @@
     [int]$Thickness = 140,
     # After the user touches the mouse or the keyboard, keep glowing this long and then stop.
     [int]$GraceMs = 3000,
+    # Floor for the above: someone who is already moving the mouse when the alert appears would
+    # otherwise dismiss it on the first frame. Always show at least this long.
+    [int]$MinFlashMs = 2000,
     [double]$Opacity = 1.0
 )
 
@@ -12,9 +15,9 @@
 # Four click-through gradient strips (one per screen edge) that breathe:
 #   green — a session finished and you have not looked at it yet
 #   red   — a session is waiting on you (approval / question / plan / permission) or failed
-# The glow stops 3 seconds after any mouse or keyboard activity, so it never becomes noise
-# while you are already at the keyboard. Every new completion (or a jump in the count of
-# waiting sessions) starts it again.
+# The glow stops a moment after any mouse or keyboard activity, so it never becomes noise
+# while you are already at the keyboard — but never before it has been visible for MinFlashMs.
+# Every new completion (or a jump in the count of waiting sessions) starts it again.
 
 $ErrorActionPreference = 'Stop'
 
@@ -296,7 +299,7 @@ function Step-Flash {
             $script:dismissIn = $script:flashTimer.ElapsedMilliseconds + $GraceMs
         }
     }
-    if ($null -ne $script:dismissIn -and $script:flashTimer.ElapsedMilliseconds -ge $script:dismissIn) {
+    if ($null -ne $script:dismissIn -and $script:flashTimer.ElapsedMilliseconds -ge [Math]::Max($script:dismissIn, $MinFlashMs)) {
         Stop-Flash
         return
     }

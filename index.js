@@ -122,10 +122,12 @@ const DEFAULTS = Object.freeze({
     /* Screen-edge glow: breathes green when something just finished, red while a session
        waits on the user, and goes quiet a moment after the mouse or keyboard is touched.
        edgeDismissMs is that moment, counted from the first input; the card and the tray
-       menu let the user change it without editing this file. */
+       menu let the user change it without editing this file. edgeMinFlashMs keeps an alert
+       that arrives while the mouse is already moving on screen long enough to be seen. */
     edgeGlow: true,
     edgeThickness: 140,
     edgeDismissMs: 2000,
+    edgeMinFlashMs: 2000,
     /* Windows notification-area lamp: shows the same colours as the card, survives closing
        the card, and has its own menu to bring the card back. */
     tray: true,
@@ -335,6 +337,13 @@ const clientReports = []
   const edgeAllowed = () => windowConfig.edgeGlow !== false && prefs.get('edgeGlow', true) !== false
   /* How long the glow keeps breathing after the first mouse/keyboard input. The menu in the
      card and in the tray write the same preference; the config value is only the fallback. */
+  /* Floor for how long an alert stays on screen. Without it, a completion that lands while the
+     user is already moving the mouse would be dismissed by the very first poll. */
+  const edgeMinFlashMs = () => {
+    const value = Number(windowConfig.edgeMinFlashMs)
+    if (!Number.isFinite(value)) return DEFAULTS.desktopWindow.edgeMinFlashMs
+    return Math.min(10_000, Math.max(200, Math.trunc(value)))
+  }
   const edgeDismissMs = () => {
     const fallback = Number(windowConfig.edgeDismissMs)
     const fallbackOk = Number.isFinite(fallback) ? Math.min(10_000, Math.max(0, Math.trunc(fallback))) : DEFAULTS.desktopWindow.edgeDismissMs
@@ -1419,6 +1428,8 @@ const clientReports = []
           pref: prefs.get('edgeGlow', true) !== false,
           /* Milliseconds the glow keeps going after the first input. */
           dismissMs: edgeDismissMs(),
+          /* Milliseconds the glow stays visible even if you were moving the mouse when it lit. */
+          minFlashMs: edgeMinFlashMs(),
           launched: edge.launched,
           running: Boolean(edge.handle),
           lastExit: edge.lastExit,
@@ -2225,6 +2236,8 @@ const clientReports = []
           String(thickness),
           '-GraceMs',
           String(edgeDismissMs()),
+          '-MinFlashMs',
+          String(edgeMinFlashMs()),
         ],
         cwd: dirname(script),
         stdio: {

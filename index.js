@@ -203,6 +203,12 @@ class ReadStore {
     this.schedule()
   }
 
+  /* Forgets one mark so the lamp for that Session counts as unread again; used by the debug
+     route that exercises the "viewing a Session is reading it" path. */
+  forget(id) {
+    if (this.sessions.delete(id)) this.schedule()
+  }
+
   schedule() {
     if (this.timer) return
     this.timer = setTimeout(() => {
@@ -1820,6 +1826,39 @@ const clientReports = []
         }
         recordProbe('permission-denied', { id: id.slice(-8), tool: light.permission.tool, why: 'debug' })
         sendJson(res, 200, { ok: true, pending: Boolean(light.permission) })
+      },
+    }),
+  )
+
+  /* Forces one real Session into "just finished, not read yet" so the read-on-view path can be
+     exercised without waiting for a Turn to end: the panel-sentinel posts /read, the host marks
+     it, and the next state read must report `unread:0` for that id. */
+  const unreadPath = `${statePath}/debug/unread`
+  ctx.effect(() =>
+    ctx.webServer.register({
+      kind: 'exact',
+      path: unreadPath,
+      handler: async (req, res) => {
+        if (req.method !== 'POST') {
+          sendJson(res, 405, { error: 'method not allowed' })
+          return
+        }
+        const body = await jsonBody(req)
+        const id = body?.sessionId ? String(body.sessionId) : ''
+        if (!id || !lights.has(id)) {
+          sendJson(res, 404, { error: 'known sessionId required' })
+          return
+        }
+        const light = lights.get(id)
+        light.state = STATE.DONE
+        light.running = false
+        light.waiting = null
+        light.permission = null
+        light.completedAt = nowMs()
+        light.endedReason = null
+        readStore.forget(id)
+        recordProbe('debug-unread', { id: id.slice(-8) })
+        sendJson(res, 200, { ok: true, unread: light.completedAt > readStore.readAt(id) })
       },
     }),
   )

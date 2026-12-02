@@ -97,6 +97,12 @@ public static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int 
 public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
 [DllImport("user32.dll")]
 public static extern bool IsWindowVisible(IntPtr hWnd);
+[DllImport("user32.dll")]
+public static extern bool SetForegroundWindow(IntPtr hWnd);
+[DllImport("user32.dll")]
+public static extern bool IsIconic(IntPtr hWnd);
+[DllImport("user32.dll")]
+public static extern IntPtr GetForegroundWindow();
 '@
 $SWP_NOSIZE = 0x0001
 $SWP_NOZORDER = 0x0002
@@ -203,6 +209,32 @@ function Invoke-Post($url, $payload) {
     $stream.Close()
     $resp = $req.GetResponse()
     $resp.Close()
+}
+
+# The card runs inside the desktop app, so "open Harness" means: bring that window forward.
+# Starting the host URL would open a browser tab instead, which is a different (and usually
+# unwanted) second client. Only if no desktop window exists do we fall back to the page.
+function Open-Harness {
+    try {
+        $proc = Get-Process -Name 'DeepSeek Harness' -ErrorAction Stop |
+            Where-Object { $_.MainWindowHandle -ne [IntPtr]::Zero } |
+            Select-Object -First 1
+        if ($null -ne $proc) {
+            $hwnd = $proc.MainWindowHandle
+            if ([TL.Win]::IsIconic($hwnd)) { [void][TL.Win]::ShowWindow($hwnd, 9) }
+            try {
+                $shell = New-Object -ComObject WScript.Shell
+                if ($shell.AppActivate($proc.Id)) { return }
+            } catch {
+                # fall through to the plain Win32 call
+            }
+            [void][TL.Win]::SetForegroundWindow($hwnd)
+            return
+        }
+    } catch {
+        # no desktop process: fall back to the served page below
+    }
+    try { Start-Process $root } catch { }
 }
 
 function Flash-Card($text) {
@@ -633,7 +665,7 @@ $head.Add_MouseLeftButtonDown({
 $menu = New-Object System.Windows.Controls.ContextMenu
 $miOpen = New-Object System.Windows.Controls.MenuItem
 $miOpen.Header = '打开 Harness'
-$miOpen.Add_Click({ try { Start-Process $root } catch { } })
+$miOpen.Add_Click({ Open-Harness })
 $menu.Items.Add($miOpen) | Out-Null
 
 $miRead = New-Object System.Windows.Controls.MenuItem

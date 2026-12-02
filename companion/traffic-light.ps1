@@ -646,7 +646,7 @@ $menu.Items.Add($miRead) | Out-Null
 $script:miEdge = New-Object System.Windows.Controls.MenuItem
 $script:miEdge.Header = '屏幕边缘提醒'
 $script:miEdge.IsCheckable = $true
-$script:miEdge.ToolTip = '任务完成时屏幕四边绿光、有人等你时红光；一动鼠标键盘 3 秒后自动停'
+$script:miEdge.ToolTip = '任务完成时屏幕四边绿光、有人等你时红光；一动鼠标键盘后自动停'
 $script:miEdge.Add_Click({
     param($s, $e)
     $action = 'edge-close'
@@ -654,6 +654,27 @@ $script:miEdge.Add_Click({
     try { Invoke-Post ($stateUrl + '/desktop') @{ action = $action } } catch { }
 })
 $menu.Items.Add($script:miEdge) | Out-Null
+
+# how long the glow keeps breathing after the first mouse/keyboard input
+$script:miGrace = New-Object System.Windows.Controls.MenuItem
+$script:miGrace.Header = '熄灭延迟'
+$menu.Items.Add($script:miGrace) | Out-Null
+$script:graceItems = @{}
+foreach ($step in @(500, 1000, 1500, 2000, 3000, 5000)) {
+    $item = New-Object System.Windows.Controls.MenuItem
+    $label = ('{0} 秒' -f ($step / 1000))
+    $item.Header = $label
+    $item.IsCheckable = $true
+    $item.Tag = $step
+    $item.Add_Click({
+        param($s, $e)
+        try { Invoke-Post ($stateUrl + '/desktop') @{ action = 'edge-grace'; ms = [int]$s.Tag } } catch { }
+        foreach ($other in $script:graceItems.Values) { $other.IsChecked = $false }
+        $s.IsChecked = $true
+    })
+    $script:graceItems[[int]$step] = $item
+    $script:miGrace.Items.Add($item) | Out-Null
+}
 
 $miReanchor = New-Object System.Windows.Controls.MenuItem
 $miReanchor.Header = '回到右下角'
@@ -755,6 +776,13 @@ function Render($data) {
     # sync it here (Render runs every poll, always before the user can open the menu).
     if ($null -ne $script:miEdge -and $null -ne $data.desktop -and $null -ne $data.desktop.edge) {
         $script:miEdge.IsChecked = [bool]$data.desktop.edge.running
+        # Check the delay that the host is actually using.
+        $ms = 0
+        if ($null -ne $data.desktop.edge.dismissMs) { $ms = [int]$data.desktop.edge.dismissMs }
+        foreach ($key in $script:graceItems.Keys) {
+            $script:graceItems[$key].IsChecked = ([int]$key -eq $ms)
+        }
+        $script:miGrace.IsEnabled = [bool]$data.desktop.edge.running
     }
     $sessions = @($data.sessions)
     $visible = @($sessions | Where-Object { $_.color -ne 'grey' -or $_.unread })

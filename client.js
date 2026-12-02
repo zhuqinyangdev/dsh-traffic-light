@@ -650,6 +650,11 @@ window.__ModuleLoader__.load({
             : desktop.running
               ? '桌面置顶小窗显示中'
               : '桌面置顶小窗已关闭'
+      const graceSeconds = (() => {
+        const raw = Number(edge && edge.dismissMs)
+        if (!Number.isFinite(raw)) return 2
+        return Math.round(Math.min(10000, Math.max(0, raw)) / 100) / 10
+      })()
       const edgeNote = !edge
         ? ''
         : edge.enabled === false
@@ -657,7 +662,7 @@ window.__ModuleLoader__.load({
           : edge.pref === false
             ? '屏幕边缘提醒已关闭（点「开启提醒」恢复）'
             : edge.running
-              ? '完成时绿光、等人时红光'
+              ? `完成时绿光、等人时红光 · 一动鼠标 ${graceSeconds} 秒后停`
               : '屏幕边缘提醒正在启动…'
       const desktopFooter = desktop
         ? React.createElement(

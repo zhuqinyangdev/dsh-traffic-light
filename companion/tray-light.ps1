@@ -241,6 +241,20 @@ $miWaiting = $menu.Items.Add('跳到等待中的会话')
 $miCard = $menu.Items.Add('显示桌面小窗')
 $miEdge = $menu.Items.Add('屏幕边缘提醒')
 $miEdge.CheckOnClick = $true
+$miGrace = $menu.Items.Add('熄灭延迟')
+$script:graceItems = @{}
+foreach ($step in @(500, 1000, 1500, 2000, 3000, 5000)) {
+    $g = $miGrace.DropDownItems.Add(('{0} 秒' -f ($step / 1000)))
+    $g.Tag = $step
+    $g.add_Click({
+        param($s, $e)
+        try { Invoke-Post $script:desktopUrl @{ action = 'edge-grace'; ms = [int]$s.Tag } | Out-Null } catch { }
+        foreach ($other in $script:graceItems.Values) { $other.Checked = $false }
+        $sender.Checked = $true
+    })
+    $script:graceItems[[int]$step] = $g
+}
+$script:miGrace = $miGrace
 $miOpen = $menu.Items.Add('打开 Harness')
 $miRead = $menu.Items.Add('全部已读')
 [void]$menu.Items.Add('-')
@@ -260,6 +274,12 @@ $menu.add_Opening({
     $data = $script:lastData
     if ($null -ne $data -and $null -ne $data.desktop -and $null -ne $data.desktop.edge) {
         $script:miEdge.Checked = [bool]$data.desktop.edge.running
+        $ms = 0
+        if ($null -ne $data.desktop.edge.dismissMs) { $ms = [int]$data.desktop.edge.dismissMs }
+        foreach ($key in $script:graceItems.Keys) {
+            $script:graceItems[$key].Checked = ([int]$key -eq $ms)
+        }
+        $script:miGrace.Enabled = [bool]$data.desktop.edge.running
     }
 })
 

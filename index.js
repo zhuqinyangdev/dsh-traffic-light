@@ -120,9 +120,12 @@ const DEFAULTS = Object.freeze({
     maxHeight: 0,
     focusApp: true,
     /* Screen-edge glow: breathes green when something just finished, red while a session
-       waits on the user, and goes quiet 3 s after the mouse or keyboard is touched. */
+       waits on the user, and goes quiet a moment after the mouse or keyboard is touched.
+       edgeDismissMs is that moment, counted from the first input; the card and the tray
+       menu let the user change it without editing this file. */
     edgeGlow: true,
     edgeThickness: 140,
+    edgeDismissMs: 2000,
     /* Windows notification-area lamp: shows the same colours as the card, survives closing
        the card, and has its own menu to bring the card back. */
     tray: true,
@@ -330,6 +333,15 @@ const clientReports = []
   /* The screen-edge glow is on by default; the config can forbid it outright, and the user
      can switch it off from the UI. Both must agree before a process is spawned. */
   const edgeAllowed = () => windowConfig.edgeGlow !== false && prefs.get('edgeGlow', true) !== false
+  /* How long the glow keeps breathing after the first mouse/keyboard input. The menu in the
+     card and in the tray write the same preference; the config value is only the fallback. */
+  const edgeDismissMs = () => {
+    const fallback = Number(windowConfig.edgeDismissMs)
+    const fallbackOk = Number.isFinite(fallback) ? Math.min(10_000, Math.max(0, Math.trunc(fallback))) : DEFAULTS.desktopWindow.edgeDismissMs
+    const chosen = Number(prefs.get('edgeDismissMs', fallbackOk))
+    if (!Number.isFinite(chosen)) return fallbackOk
+    return Math.min(10_000, Math.max(0, Math.trunc(chosen)))
+  }
   const startedAt = nowMs()
   const companion = {
     handle: null,
@@ -373,6 +385,8 @@ const clientReports = []
     closedAt: 0,
     lastExit: null,
     error: null,
+    /* Set when the glow is being restarted on purpose, so the exit is not treated as a crash. */
+    relaunch: false,
   }
   const focusLog = []
 
@@ -1403,6 +1417,8 @@ const clientReports = []
           enabled: windowConfig.edgeGlow !== false,
           /* The user's own switch, independent of the config default. */
           pref: prefs.get('edgeGlow', true) !== false,
+          /* Milliseconds the glow keeps going after the first input. */
+          dismissMs: edgeDismissMs(),
           launched: edge.launched,
           running: Boolean(edge.handle),
           lastExit: edge.lastExit,
@@ -1613,6 +1629,31 @@ const clientReports = []
           }
           tray.closedAt = nowMs()
           sendJson(res, 200, { ok: true, running: Boolean(tray.handle) })
+          return
+        }
+        if (action === 'edge-grace') {
+          /* Change how long the glow lingers after input. The script only reads it at start,
+             so an already running glow is restarted to pick the new value up. */
+          const raw = Number(body?.ms)
+          if (!Number.isFinite(raw)) {
+            sendJson(res, 400, { error: 'ms must be a number' })
+            return
+          }
+          const ms = Math.min(10_000, Math.max(0, Math.trunc(raw)))
+          prefs.set('edgeDismissMs', ms)
+          if (edge.handle) {
+            edge.relaunch = true
+            try {
+              edge.handle?.terminate?.()
+            } catch {
+              /* already gone */
+            }
+          } else {
+            edge.attempts = 0
+            edge.lastLaunchAt = 0
+            launchEdge()
+          }
+          sendJson(res, 200, { ok: true, ms, running: edgeAllowed() })
           return
         }
         if (action === 'edge') {
@@ -2182,6 +2223,8 @@ const clientReports = []
           String(Number(windowConfig.refreshMs) || 1000),
           '-Thickness',
           String(thickness),
+          '-GraceMs',
+          String(edgeDismissMs()),
         ],
         cwd: dirname(script),
         stdio: {
@@ -2201,6 +2244,16 @@ const clientReports = []
           if (edge.handle !== handle) return
           edge.handle = null
           edge.lastExit = outcome ?? null
+          if (edge.relaunch) {
+            /* The glow was restarted on purpose (a new dismiss delay), not lost. */
+            edge.relaunch = false
+            edge.attempts = 0
+            edge.lastLaunchAt = 0
+            setTimeout(() => {
+              launchEdge()
+            }, 400)
+            return
+          }
           const code = Number(outcome?.exitCode)
           const lived = nowMs() - (edge.startedAt ?? 0)
           const retryable = code === 3 || (code === 1 && lived < 5000)

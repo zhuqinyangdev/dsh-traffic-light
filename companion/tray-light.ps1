@@ -303,25 +303,76 @@ $miRead.add_Click({
     }
 })
 
+# A single click is deferred by one double-click interval so that a double click can run its own
+# action instead of doing the single-click action twice.
+$script:clickTimer = New-Object System.Windows.Forms.Timer
+$script:clickTimer.Interval = 260
+$script:clickAction = $null
+$script:suppressClicksUntil = [DateTime]::MinValue
+$script:clickTimer.add_Tick({
+    $script:clickTimer.Stop()
+    $action = $script:clickAction
+    $script:clickAction = $null
+    if ($null -ne $action) {
+        try { & $action } catch { }
+    }
+})
+
+function Start-SingleClick([scriptblock]$action) {
+    # right after a double click the second MouseClick still arrives; ignore it
+    if ((Get-Date) -lt $script:suppressClicksUntil) { return }
+    $script:clickAction = $action
+    $script:clickTimer.Stop()
+    $script:clickTimer.Start()
+}
+
+# Double click: show the always-on-top card (bring it back if it was closed) and raise the app on
+# top of whatever you were doing. This is the "I want to look at things now" gesture.
+function Show-CardAndApp {
+    try {
+        $data = Invoke-State
+        $desktop = $data.desktop
+        if ($desktop -and $desktop.supported -ne $false -and ($desktop.enabled -ne $false)) {
+            Open-Card
+        }
+    } catch {
+        # state not reachable; the app is still worth raising
+    }
+    Open-Harness
+}
+
 $script:tray.add_MouseClick({
     param($sender, $eventArgs)
     if ($eventArgs.Button -eq [System.Windows.Forms.MouseButtons]::Left) {
-        # 1) if the always-on-top card was closed, bring it back
-        try {
-            $data = Invoke-State
-            $desktop = $data.desktop
-            if ($desktop -and -not $desktop.running -and $desktop.supported -ne $false) {
-                Open-Card
+        Start-SingleClick {
+            # 1) if the always-on-top card was closed, bring it back
+            try {
+                $data = Invoke-State
+                $desktop = $data.desktop
+                if ($desktop -and -not $desktop.running -and $desktop.supported -ne $false) {
+                    Open-Card
+                }
+            } catch {
+                # state not reachable; still try to raise the app
             }
-        } catch {
-            # state not reachable; still try to raise the app
+            # 2) if something is waiting for the user, land on it so the card shows again
+            if ($script:waitingList.Count -gt 0) {
+                Jump-ToWaiting ([string]$script:waitingList[0].id)
+            } else {
+                Open-Harness
+            }
         }
-        # 2) if something is waiting for the user, land on it so the card shows again
-        if ($script:waitingList.Count -gt 0) {
-            Jump-ToWaiting ([string]$script:waitingList[0].id)
-        } else {
-            Open-Harness
-        }
+    }
+})
+
+$script:tray.add_MouseDoubleClick({
+    param($sender, $eventArgs)
+    if ($eventArgs.Button -eq [System.Windows.Forms.MouseButtons]::Left) {
+        # cancel the pending single-click action so a double click does not jump somewhere first
+        $script:clickTimer.Stop()
+        $script:clickAction = $null
+        $script:suppressClicksUntil = (Get-Date).AddMilliseconds(400)
+        Show-CardAndApp
     }
 })
 

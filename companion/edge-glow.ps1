@@ -234,6 +234,13 @@ $script:bornAt = Get-Date
 $script:failures = 0
 $script:lastPoll = (Get-Date).AddSeconds(-60)
 $script:shown = $false
+# Graceful stop: instead of vanishing mid-breath, run the current breath to its darkest point
+# and fade out from there.
+$script:finishing = $false
+$script:finishAt = $null
+$script:fadeStart = $null
+$script:fadeMs = 420
+$script:phaseTotal = 0.0
 
 function Show-Strips {
     if ($script:shown) { return }
@@ -270,7 +277,11 @@ function Set-StripsColor([string]$mode) {
 function Start-Flash([string]$mode) {
     $script:flashMode = $mode
     $script:flashing = $true
+    $script:finishing = $false
+    $script:finishAt = $null
+    $script:fadeStart = $null
     $script:phase = 0.0
+    $script:phaseTotal = 0.0
     $script:dismissIn = $null
     $script:inputBase = Get-InputTick
     $script:flashTimer = [System.Diagnostics.Stopwatch]::StartNew()
@@ -278,6 +289,20 @@ function Start-Flash([string]$mode) {
     $script:tick.Interval = [TimeSpan]::FromMilliseconds(60)
     Set-StripsColor $mode
     Show-Strips
+}
+
+# Ask the glow to go away — but let the breath that is already on screen finish first.
+function Request-Stop {
+    if (-not $script:flashing) { return }
+    if ($script:finishing) { return }
+    $script:finishing = $true
+    $script:dismissIn = $null
+    # sin(phase) = -1 is the darkest frame of the breath; get there, then fade.
+    $twoPi = 2 * [Math]::PI
+    $trough = 1.5 * [Math]::PI
+    $delta = $trough - ($script:phaseTotal % $twoPi)
+    if ($delta -le 0) { $delta += $twoPi }
+    $script:finishAt = $script:phaseTotal + $delta
 }
 
 function Stop-Flash {
@@ -291,25 +316,45 @@ function Stop-Flash {
 function Step-Flash {
     if (-not $script:flashing) { return }
 
-    # Any input that arrives while glowing starts the 3 second countdown. Input that happened
-    # before we started glowing is the baseline, so an alert never dismisses itself instantly.
-    if ($null -eq $script:dismissIn) {
-        $tick = Get-InputTick
-        if ($tick -ge 0 -and $tick -ne $script:inputBase) {
-            $script:dismissIn = $script:flashTimer.ElapsedMilliseconds + $GraceMs
+    if (-not $script:finishing) {
+        # Any input that arrives while glowing starts the countdown. Input that happened before
+        # we started glowing is the baseline, so an alert never dismisses itself instantly.
+        if ($null -eq $script:dismissIn) {
+            $tick = Get-InputTick
+            if ($tick -ge 0 -and $tick -ne $script:inputBase) {
+                $script:dismissIn = $script:flashTimer.ElapsedMilliseconds + $GraceMs
+            }
         }
-    }
-    if ($null -ne $script:dismissIn -and $script:flashTimer.ElapsedMilliseconds -ge [Math]::Max($script:dismissIn, $MinFlashMs)) {
-        Stop-Flash
-        return
+        if ($null -ne $script:dismissIn -and $script:flashTimer.ElapsedMilliseconds -ge [Math]::Max($script:dismissIn, $MinFlashMs)) {
+            Request-Stop
+        }
     }
 
     $tuning = $script:pulse[$script:flashMode]
     if (-not $tuning) { return }
     $script:phase += 0.26
+    $script:phaseTotal += 0.26
     $wave = 0.5 + 0.5 * [Math]::Sin($script:phase)
     $alpha = $tuning.dim + ($tuning.bright - $tuning.dim) * $wave
     if ($Opacity -gt 0) { $alpha = $alpha * [Math]::Min(1.0, $Opacity) }
+
+    if ($script:finishing) {
+        if ($null -eq $script:fadeStart -and $script:phaseTotal -ge $script:finishAt) {
+            # Darkest frame reached: start the short fade from here, so the light never blinks
+            # out at full brightness.
+            $script:fadeStart = $script:flashTimer.ElapsedMilliseconds
+        }
+        if ($null -ne $script:fadeStart) {
+            $elapsed = $script:flashTimer.ElapsedMilliseconds - $script:fadeStart
+            $left = 1.0 - ($elapsed / $script:fadeMs)
+            if ($left -le 0) {
+                Stop-Flash
+                return
+            }
+            $alpha = $alpha * $left
+        }
+    }
+
     foreach ($strip in $script:strips) {
         if ($strip.window.IsVisible) { $strip.window.Opacity = $alpha }
     }
@@ -352,7 +397,9 @@ function Update-Alert($data) {
     $script:mode = $mode
 
     if ($mode -eq 'none') {
-        if ($script:flashing) { Stop-Flash }
+        # The reason is gone (you answered, you clicked the light): let the current breath finish
+        # and fade, rather than cutting the light off mid-pulse.
+        if ($script:flashing) { Request-Stop }
         return
     }
     if ($trigger) { Start-Flash $mode }

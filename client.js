@@ -608,9 +608,39 @@ window.__ModuleLoader__.load({
               ),
       )
 
-      /* Footer: the state of the Windows always-on-top card plus one button to toggle it. */
+      /* Footer: the Windows status surfaces — the always-on-top card and the screen-edge
+         glow — each with one button to turn it on or off. */
       const desktop = state?.desktop ?? null
+      const edge = desktop?.edge ?? null
       const desktopAvailable = Boolean(desktop && desktop.supported !== false && desktop.enabled !== false)
+      const footerButton = (label, action) =>
+        React.createElement(
+          'button',
+          {
+            type: 'button',
+            onClick: (event) => {
+              event.stopPropagation()
+              setDesktopWindow(action)
+            },
+            style: {
+              border: 'none',
+              background: 'transparent',
+              color: 'var(--dsw-alias-accent-primary, #4C9AFF)',
+              cursor: 'pointer',
+              fontSize: 11,
+              padding: 0,
+              whiteSpace: 'nowrap',
+            },
+          },
+          label,
+        )
+      const footerRow = (key, note, button) =>
+        React.createElement(
+          'div',
+          { key, style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 } },
+          React.createElement('span', { style: { opacity: 0.65 } }, note),
+          button,
+        )
       const desktopNote = !desktop
         ? ''
         : desktop.supported === false
@@ -620,6 +650,13 @@ window.__ModuleLoader__.load({
             : desktop.running
               ? '桌面置顶小窗显示中'
               : '桌面置顶小窗已关闭'
+      const edgeNote = !edge
+        ? ''
+        : edge.enabled === false
+          ? '屏幕边缘提醒已在配置里关闭'
+          : edge.running
+            ? '完成时绿光、等人时红光'
+            : '屏幕边缘提醒已关闭'
       const desktopFooter = desktop
         ? React.createElement(
             'div',
@@ -627,9 +664,8 @@ window.__ModuleLoader__.load({
               key: 'desktop-footer',
               style: {
                 display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                gap: 8,
+                flexDirection: 'column',
+                gap: 3,
                 padding: '6px 8px 2px',
                 marginTop: 2,
                 borderTop: '1px solid var(--dsw-alias-border-subtle, rgba(255,255,255,.08))',
@@ -637,28 +673,13 @@ window.__ModuleLoader__.load({
                 opacity: 0.9,
               },
             },
-            React.createElement('span', { style: { opacity: 0.65 } }, desktopNote),
-            desktopAvailable
-              ? React.createElement(
-                  'button',
-                  {
-                    type: 'button',
-                    onClick: (event) => {
-                      event.stopPropagation()
-                      setDesktopWindow(desktop.running ? 'close' : 'open')
-                    },
-                    style: {
-                      border: 'none',
-                      background: 'transparent',
-                      color: 'var(--dsw-alias-accent-primary, #4C9AFF)',
-                      cursor: 'pointer',
-                      fontSize: 11,
-                      padding: 0,
-                      whiteSpace: 'nowrap',
-                    },
-                  },
-                  desktop.running ? '隐藏小窗' : '显示小窗',
-                )
+            footerRow(
+              'card-row',
+              desktopNote,
+              desktopAvailable ? footerButton(desktop.running ? '隐藏小窗' : '显示小窗', desktop.running ? 'close' : 'open') : null,
+            ),
+            desktopAvailable && edge
+              ? footerRow('edge-row', edgeNote, footerButton(edge.running ? '关闭提醒' : '开启提醒', edge.running ? 'edge-close' : 'edge'))
               : null,
           )
         : null

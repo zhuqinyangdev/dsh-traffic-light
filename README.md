@@ -9,8 +9,9 @@
 | 应用内浮层（`shell.overlay`） | 右下角胶囊，点击展开分组列表；可拖动；点击某一行切换到该会话 |
 | 桌面置顶小窗（PowerShell WPF） | 无边框深色卡片，`Topmost`，在所有窗口之上；显示同一份灯态；点击某一行让 Harness 切到该会话 |
 | 通知区域小图标（托盘，PowerShell WinForms） | 任务栏最右的通知区域里一颗 16px 图标，竖排最多三颗小灯（红/黄/绿）——**有哪种状态才画哪种灯，没有就不画**；小窗关掉、页面关掉都还在 |
+| 屏幕边缘光晕（PowerShell WPF，四条边） | 屏幕四条边由外向内渐隐的呼吸光：**刚有任务完成时绿色**、**有人等你处理时红色**；完全鼠标穿透，不吃点击、不抢焦点；**你一动鼠标或键盘，3 秒后自动停** |
 
-三者读同一个 host 端点 `GET /api/traffic-light/state`，所以状态永远一致。
+这四个渲染面读同一个 host 端点 `GET /api/traffic-light/state`，所以状态永远一致。
 
 ## 灯语义
 
@@ -85,6 +86,8 @@ plugin_manager action=install_bundle target=E:\Data\DeepSeek\dsh-traffic-light
 | `desktopWindow.maxHeight` | `0` | 小窗最大高度（DIP）：`0` = 高度随行数自适应；`>0` = 到该高度后行列表上下滚动。之后以小窗右键菜单「最大高度」的选择为准（持久化到 `companion.json`） |
 | `desktopWindow.focusApp` | `true` | 点灯时把 Harness 窗口提到前台（`companion/focus-window.ps1`） |
 | `desktopWindow.tray` | `true` | 是否常驻通知区域小图标（`companion/tray-light.ps1`）。它独立于桌面小窗：`enabled:false` 只关卡片，托盘仍会拉起；不想要托盘就单独写 `tray: false` |
+| `desktopWindow.edgeGlow` | `true` | 是否启用屏幕边缘光晕（`companion/edge-glow.ps1`）。独立进程，与桌面小窗互不影响 |
+| `desktopWindow.edgeThickness` | `140` | 边缘光带宽度（像素，40–400） |
 
 一个只想要应用内浮层、不要桌面小窗的例子：
 
@@ -105,7 +108,7 @@ plugin_manager action=install_bundle target=E:\Data\DeepSeek\dsh-traffic-light
 | POST | `/api/traffic-light/state/read` | `{sessionId}` 或 `{all:true}` 标记已读 |
 | POST | `/api/traffic-light/state/focus` | `{sessionId}` 把"打开这个会话"排进队列（桌面小窗用） |
 | POST | `/api/traffic-light/state/focus/ack` | `{ids:[...]}` 或空数组清空，消费 focus 队列 |
-| POST | `/api/traffic-light/state/desktop` | `{action:'open'}` 拉起桌面置顶小窗、`{action:'close'}` 关闭它（应用内浮层面板底部那两个按钮走这条）；`{action:'tray'}` 手动重启通知区域小图标（图标被系统吞掉时用） |
+| POST | `/api/traffic-light/state/desktop` | `{action:'open'/close'}` 拉起/关闭桌面置顶小窗、`{action:'tray'}` 重启通知区域小图标、`{action:'edge'}`/`{action:'edge-close'}` 开启/关闭屏幕边缘光晕（应用内浮层面板底部的按钮走这条） |
 | POST | `/api/traffic-light/state/report` | `{kind,message,sessionId}` 客户端诊断上报（`GET state` 的 `reports` 里能看到最近 12 条） |
 | GET | `/api/traffic-light/state/events?sessionId=…&limit=…&only=turns` | 只读诊断：最近 N 条会话事件（类型/序号/时间/工具名，不含工具参数），用来跟应用内计时对账 |
 | GET | `/api/traffic-light/state/debug/question?sessionId=…` | 只读诊断：该会话 `userQuestions` 投影的当前内容、推出的等待原因，以及本插件灯上的 `waiting` |
@@ -160,6 +163,16 @@ npm publish        # 需要 package.json 里没有 "private": true（本仓库�
 - 版本号与 README 更新日志、profile 里的安装来源一致（商店的 version-guard 会核对）
 
 ## 更新日志
+
+### 1.0.44
+
+- 新增**屏幕边缘光晕**：屏幕四条边各一条由外向内渐隐的光带，呼吸式明暗变化。
+  - **绿色** = 刚有任务跑完（未读完成数增加）；**红色** = 有人等你处理（审批 / 提问 / 计划待批准 / 权限被拦 / 出错）；两者同时存在时红色优先。
+  - **检测到鼠标或键盘动作后 3 秒自动熄灭**，不会在你已经回到电脑前继续闪；鼠标移动不产生新告警也不会反复弹。灯的"新告警"判定是**计数变大**（又完成一个 / 又多一个等待），所以熄掉之后再来一个，会重新闪。
+  - 启动时只对"已经在有人等你"亮红（这是持续状态），不会因为历史未读而闪绿。
+  - 四条光带是 **click-through** 的分层窗口（`WS_EX_TRANSPARENT|LAYERED|NOACTIVATE|TOOLWINDOW|TOPMOST`）：不吃鼠标、不抢焦点、不进 Alt+Tab，全屏应用之上也能显示；不做动画时定时器降到 400ms，实测空闲 CPU 约 0.5%。
+  - 独立进程，关掉桌面小窗不影响它；应用内浮层底部新增「开启提醒 / 关闭提醒」按钮，配置项 `desktopWindow.edgeGlow: false` 可整体关闭，`desktopWindow.edgeThickness` 调光带宽度（默认 140px）。
+  - 另增端点 `POST /api/traffic-light/state/desktop`，`action` 取值多了 `edge` / `edge-close`。
 
 ### 1.0.43
 

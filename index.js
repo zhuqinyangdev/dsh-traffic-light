@@ -119,6 +119,10 @@ const DEFAULTS = Object.freeze({
        The card remembers the value picked from its right-click menu afterwards. */
     maxHeight: 0,
     focusApp: true,
+    /* Screen-edge glow: breathes green when something just finished, red while a session
+       waits on the user, and goes quiet 3 s after the mouse or keyboard is touched. */
+    edgeGlow: true,
+    edgeThickness: 140,
     /* Windows notification-area lamp: shows the same colours as the card, survives closing
        the card, and has its own menu to bring the card back. */
     tray: true,
@@ -285,6 +289,19 @@ const clientReports = []
   /* Windows notification-area lamp. Independent of `companion`, so closing the card leaves the
      tray icon alive and the user keeps a status surface. */
   const tray = {
+    handle: null,
+    launched: false,
+    attempts: 0,
+    lastLaunchAt: 0,
+    startedAt: 0,
+    closedAt: 0,
+    lastExit: null,
+    error: null,
+  }
+  /* Screen-edge alert: four click-through gradient strips that breathe green on a fresh
+     completion and red while a session waits on the user. A separate process, for the same
+     reason as the tray lamp — and because it must never intercept a click. */
+  const edge = {
     handle: null,
     launched: false,
     attempts: 0,
@@ -1317,6 +1334,15 @@ const clientReports = []
           lastExit: tray.lastExit,
           error: tray.error,
         },
+        /* Screen-edge glow: a second, independent process so it keeps working while the card
+           is closed, and never takes focus or clicks (the strips are click-through). */
+        edge: {
+          enabled: windowConfig.edgeGlow !== false,
+          launched: edge.launched,
+          running: Boolean(edge.handle),
+          lastExit: edge.lastExit,
+          error: edge.error,
+        },
       },
     }
   }
@@ -1522,6 +1548,23 @@ const clientReports = []
           }
           tray.closedAt = nowMs()
           sendJson(res, 200, { ok: true, running: Boolean(tray.handle) })
+          return
+        }
+        if (action === 'edge') {
+          edge.closedAt = 0
+          edge.attempts = 0
+          launchEdge()
+          sendJson(res, 200, { ok: true, edge: Boolean(edge.handle), error: edge.error })
+          return
+        }
+        if (action === 'edge-close') {
+          try {
+            edge.handle?.terminate?.()
+          } catch {
+            /* already gone */
+          }
+          edge.closedAt = nowMs()
+          sendJson(res, 200, { ok: true, running: Boolean(edge.handle) })
           return
         }
         if (action === 'close') {
@@ -1801,6 +1844,15 @@ const clientReports = []
     }
   }
 
+  /* The screen-edge alert: four click-through gradient strips, one per screen edge. */
+  const edgeScript = () => {
+    try {
+      return join(dirname(fileURLToPath(import.meta.url)), 'companion', 'edge-glow.ps1')
+    } catch {
+      return null
+    }
+  }
+
   /* Bring the Harness window forward so a click on the card lands somewhere the user can
      see: the Client half switches sessions only while its page is alive, and a minimized
      window also throttles its 1s poll. */
@@ -2026,6 +2078,83 @@ const clientReports = []
     }
   }
 
+  /* Same shape as the tray lamp: a click-through glow that outlives the card, because "the
+     task finished" is exactly the moment the user is looking somewhere else. */
+  const launchEdge = () => {
+    if (edge.handle) return
+    if (windowConfig.edgeGlow === false) return
+    const at = nowMs()
+    if (at - edge.lastLaunchAt < 1500) return
+    edge.lastLaunchAt = at
+    if (!IS_WINDOWS) {
+      edge.error = `screen-edge glow is Windows-only (this host is ${process.platform})`
+      return
+    }
+    const subprocess = ctx.get('subprocess')
+    const server = ctx.get('webServer')
+    if (typeof subprocess?.spawn !== 'function' || typeof server?.getOrigin !== 'function') return
+    const script = edgeScript()
+    if (!script) return
+    const origin = server.getOrigin()
+    if (!origin) return
+    const url = `${String(origin).replace(/\/$/, '')}${statePath}`
+    const thickness = Math.min(400, Math.max(40, Math.trunc(Number(windowConfig.edgeThickness) || DEFAULTS.desktopWindow.edgeThickness)))
+    try {
+      const handle = subprocess.spawn({
+        argv: [
+          'powershell.exe',
+          '-NoProfile',
+          '-STA',
+          '-ExecutionPolicy',
+          'Bypass',
+          '-File',
+          script,
+          '-BaseUrl',
+          url,
+          '-RefreshMs',
+          String(Number(windowConfig.refreshMs) || 1000),
+          '-Thickness',
+          String(thickness),
+        ],
+        cwd: dirname(script),
+        stdio: {
+          stdin: 'ignore',
+          stdout: { maxBytes: 16 * 1024, spill: { maxBytes: 128 * 1024 } },
+          stderr: { maxBytes: 16 * 1024, spill: { maxBytes: 128 * 1024 } },
+        },
+        graceMs: 3000,
+      })
+      edge.handle = handle
+      edge.launched = true
+      edge.error = null
+      edge.lastExit = null
+      edge.startedAt = nowMs()
+      Promise.resolve(handle.done)
+        .then((outcome) => {
+          if (edge.handle !== handle) return
+          edge.handle = null
+          edge.lastExit = outcome ?? null
+          const code = Number(outcome?.exitCode)
+          const lived = nowMs() - (edge.startedAt ?? 0)
+          const retryable = code === 3 || (code === 1 && lived < 5000)
+          if (retryable && edge.attempts < 2 && windowConfig.edgeGlow !== false) {
+            edge.attempts += 1
+            edge.lastLaunchAt = 0
+            setTimeout(() => {
+              launchEdge()
+            }, 1200)
+          }
+        })
+        .catch((error) => {
+          if (edge.handle !== handle) return
+          edge.handle = null
+          edge.error = errorText(error)
+        })
+    } catch (error) {
+      edge.error = errorText(error)
+    }
+  }
+
   ctx.effect(() => () => {
     for (const timer of idleTimers.values()) clearTimeout(timer)
     idleTimers.clear()
@@ -2041,12 +2170,18 @@ const clientReports = []
     } catch {
       /* already gone */
     }
+    try {
+      edge.handle?.terminate?.()
+    } catch {
+      /* already gone */
+    }
   })
 
   ctx.effect(() => {
     const boot = setTimeout(() => {
       launchCompanion()
       launchTray()
+      launchEdge()
     }, 2500)
     if (typeof boot.unref === 'function') boot.unref()
     return () => clearTimeout(boot)
@@ -2263,7 +2398,7 @@ const clientReports = []
      sleep/resume, an Explorer restart, a start-up race with the web server). They used to be
      launched exactly once per plugin load, which means the user lost every status surface until
      the app restarted. This supervisor brings them back, but respects a deliberate dismissal. */
-  const supervisor = { cardAt: 0, trayAt: 0 }
+  const supervisor = { cardAt: 0, trayAt: 0, edgeAt: 0 }
   const ensureDesktopProcesses = () => {
     const at = nowMs()
     if (windowConfig.enabled !== false && !companion.handle && at - companion.closedAt > 10 * 60_000 && at >= supervisor.cardAt) {
@@ -2277,6 +2412,11 @@ const clientReports = []
       supervisor.trayAt = at + 20_000
       tray.attempts = 0
       launchTray()
+    }
+    if (windowConfig.edgeGlow !== false && !edge.handle && at - edge.closedAt > 10 * 60_000 && at >= supervisor.edgeAt) {
+      supervisor.edgeAt = at + 20_000
+      edge.attempts = 0
+      launchEdge()
     }
   }
 

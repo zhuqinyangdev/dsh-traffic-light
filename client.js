@@ -141,14 +141,31 @@ window.__ModuleLoader__.load({
       React.useEffect(() => {
         if (!sessionId) return undefined
         const node = nodeRef.current
-        let intersecting = true
+        /* The app keeps more than one conversation mounted (side tabs, the session that owns an
+           unsent draft). Each mount gets its own id, so only a sentinel that is really on screen
+           may claim the view — a hidden one must never overwrite the visible one, or "read"
+           would be posted for a conversation nobody is looking at. Unknown until the first
+           observer record: staying hidden for one frame is cheaper than a wrong read. */
+        const canObserve = Boolean(node) && typeof IntersectionObserver === 'function'
+        let intersecting = canObserve ? null : true
         let observer = null
+        let reported = false
         const sync = () => {
           const hidden = typeof document !== 'undefined' && document.visibilityState === 'hidden'
-          view.sessionId = sessionId
-          view.visible = intersecting && !hidden
+          const visible = intersecting === true && !hidden
+          if (visible) {
+            view.sessionId = sessionId
+            view.visible = true
+            if (!reported) {
+              reported = true
+              report('view-see', `session=${sessionId}`, sessionId)
+            }
+          } else if (view.sessionId === sessionId) {
+            view.sessionId = null
+            view.visible = false
+          }
         }
-        if (node && typeof IntersectionObserver === 'function') {
+        if (canObserve) {
           observer = new IntersectionObserver((records) => {
             for (const record of records) intersecting = Boolean(record.isIntersecting)
             sync()
@@ -156,7 +173,6 @@ window.__ModuleLoader__.load({
           observer.observe(node)
         }
         sync()
-        report('view-mount', `session=${sessionId}`, sessionId)
         if (typeof document !== 'undefined') document.addEventListener('visibilitychange', sync)
         return () => {
           if (observer) observer.disconnect()
@@ -170,7 +186,9 @@ window.__ModuleLoader__.load({
       return React.createElement('span', {
         ref: nodeRef,
         'data-traffic-light-view': sessionId || '',
-        style: { display: 'block', width: 0, height: 0, overflow: 'hidden' },
+        /* One pixel rather than zero: a zero-area target has no rectangle for
+           IntersectionObserver to intersect, and the sentinel would never become "visible". */
+        style: { display: 'block', width: 1, height: 1, overflow: 'hidden', pointerEvents: 'none' },
       })
     }
 

@@ -3,11 +3,10 @@
     [int]$RefreshMs = 1000,
     # How far the glow reaches in from each edge, in physical pixels.
     [int]$Thickness = 140,
-    # After the user touches the mouse or the keyboard, keep glowing this long and then stop.
-    [int]$GraceMs = 3000,
-    # Floor for the above: someone who is already moving the mouse when the alert appears would
-    # otherwise dismiss it on the first frame. Always show at least this long.
-    [int]$MinFlashMs = 2000,
+    # How many more blinks to show after the user touches the mouse or the keyboard. Counting
+    # blinks instead of seconds keeps the rhythm honest: you always see whole pulses, never a
+    # pulse cut in half.
+    [int]$Flashes = 2,
     [double]$Opacity = 1.0
 )
 
@@ -241,6 +240,9 @@ $script:finishAt = $null
 $script:fadeStart = $null
 $script:fadeMs = 420
 $script:phaseTotal = 0.0
+# Radians per 60 ms tick: one full breath takes 2*pi/0.377 ticks ~= 1.0 s, so "2 more blinks"
+# means about two seconds and the rhythm stays brisk enough for an alert.
+$script:step = 0.377
 
 function Show-Strips {
     if ($script:shown) { return }
@@ -292,17 +294,41 @@ function Start-Flash([string]$mode) {
 }
 
 # Ask the glow to go away — but let the breath that is already on screen finish first.
+# blinks = how many peaks to still show before the fade (0 = just finish this breath).
+function Set-FinishTarget([int]$blinks) {
+    $twoPi = 2 * [Math]::PI
+    $p = $script:phaseTotal
+    if ($blinks -le 0) {
+        # sin(phase) = -1 is the darkest frame of the breath; get there, then fade.
+        $trough = 1.5 * [Math]::PI
+        $delta = $trough - ($p % $twoPi)
+        if ($delta -le 0) { $delta += $twoPi }
+        $script:finishAt = $p + $delta
+        return
+    }
+    # sin(phase) = +1 is the brightest frame: count that many peaks from now on.
+    $peak = 0.5 * [Math]::PI
+    $k = [Math]::Ceiling(($p - $peak) / $twoPi)
+    if ($k -lt 0) { $k = 0 }
+    $first = $peak + $twoPi * $k
+    while ($first -le $p) { $first += $twoPi }
+    $last = $first + $twoPi * ($blinks - 1)
+    # Stop on the dark frame that follows the last counted peak: the fade starts from there.
+    $script:finishAt = $last + [Math]::PI
+}
+
 function Request-Stop {
     if (-not $script:flashing) { return }
     if ($script:finishing) { return }
     $script:finishing = $true
     $script:dismissIn = $null
-    # sin(phase) = -1 is the darkest frame of the breath; get there, then fade.
-    $twoPi = 2 * [Math]::PI
-    $trough = 1.5 * [Math]::PI
-    $delta = $trough - ($script:phaseTotal % $twoPi)
-    if ($delta -le 0) { $delta += $twoPi }
-    $script:finishAt = $script:phaseTotal + $delta
+    Set-FinishTarget 0
+}
+
+function Begin-Dismiss {
+    if ($script:finishing) { return }
+    $script:finishing = $true
+    Set-FinishTarget ([Math]::Max(1, $Flashes))
 }
 
 function Stop-Flash {
@@ -317,23 +343,22 @@ function Step-Flash {
     if (-not $script:flashing) { return }
 
     if (-not $script:finishing) {
-        # Any input that arrives while glowing starts the countdown. Input that happened before
-        # we started glowing is the baseline, so an alert never dismisses itself instantly.
+        # Any input that arrives while glowing triggers the countdown — counted in blinks, so a
+        # pulse is never cut in half. Input that happened before we started glowing is the
+        # baseline, so an alert never dismisses itself instantly.
         if ($null -eq $script:dismissIn) {
             $tick = Get-InputTick
             if ($tick -ge 0 -and $tick -ne $script:inputBase) {
-                $script:dismissIn = $script:flashTimer.ElapsedMilliseconds + $GraceMs
+                $script:dismissIn = $script:flashTimer.ElapsedMilliseconds
+                Begin-Dismiss
             }
-        }
-        if ($null -ne $script:dismissIn -and $script:flashTimer.ElapsedMilliseconds -ge [Math]::Max($script:dismissIn, $MinFlashMs)) {
-            Request-Stop
         }
     }
 
     $tuning = $script:pulse[$script:flashMode]
     if (-not $tuning) { return }
-    $script:phase += 0.26
-    $script:phaseTotal += 0.26
+    $script:phase += $script:step
+    $script:phaseTotal += $script:step
     $wave = 0.5 + 0.5 * [Math]::Sin($script:phase)
     $alpha = $tuning.dim + ($tuning.bright - $tuning.dim) * $wave
     if ($Opacity -gt 0) { $alpha = $alpha * [Math]::Min(1.0, $Opacity) }

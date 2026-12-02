@@ -120,14 +120,14 @@ const DEFAULTS = Object.freeze({
     maxHeight: 0,
     focusApp: true,
     /* Screen-edge glow: breathes green when something just finished, red while a session
-       waits on the user, and goes quiet a moment after the mouse or keyboard is touched.
-       edgeDismissMs is that moment, counted from the first input; the card and the tray
-       menu let the user change it without editing this file. edgeMinFlashMs keeps an alert
-       that arrives while the mouse is already moving on screen long enough to be seen. */
+       waits on the user, and goes quiet a few blinks after the mouse or keyboard is touched.
+       edgeFlashes is counted in blinks, not seconds: you always see whole pulses and never a
+       pulse cut in half. The card and the tray menu let the user change it without editing
+       this file, and one blink is always shown even if the mouse is already moving — an alert
+       that lands mid-motion still gets seen. */
     edgeGlow: true,
     edgeThickness: 140,
-    edgeDismissMs: 2000,
-    edgeMinFlashMs: 2000,
+    edgeFlashes: 2,
     /* Windows notification-area lamp: shows the same colours as the card, survives closing
        the card, and has its own menu to bring the card back. */
     tray: true,
@@ -335,21 +335,15 @@ const clientReports = []
   /* The screen-edge glow is on by default; the config can forbid it outright, and the user
      can switch it off from the UI. Both must agree before a process is spawned. */
   const edgeAllowed = () => windowConfig.edgeGlow !== false && prefs.get('edgeGlow', true) !== false
-  /* How long the glow keeps breathing after the first mouse/keyboard input. The menu in the
+  /* How many more blinks the glow shows after the first mouse/keyboard input. The menus in the
      card and in the tray write the same preference; the config value is only the fallback. */
-  /* Floor for how long an alert stays on screen. Without it, a completion that lands while the
-     user is already moving the mouse would be dismissed by the very first poll. */
-  const edgeMinFlashMs = () => {
-    const value = Number(windowConfig.edgeMinFlashMs)
-    if (!Number.isFinite(value)) return DEFAULTS.desktopWindow.edgeMinFlashMs
-    return Math.min(10_000, Math.max(200, Math.trunc(value)))
-  }
-  const edgeDismissMs = () => {
-    const fallback = Number(windowConfig.edgeDismissMs)
-    const fallbackOk = Number.isFinite(fallback) ? Math.min(10_000, Math.max(0, Math.trunc(fallback))) : DEFAULTS.desktopWindow.edgeDismissMs
-    const chosen = Number(prefs.get('edgeDismissMs', fallbackOk))
+  const edgeFlashes = () => {
+    const clamp = (value) => Math.min(10, Math.max(1, Math.trunc(value)))
+    const fallback = Number(windowConfig.edgeFlashes)
+    const fallbackOk = Number.isFinite(fallback) ? clamp(fallback) : DEFAULTS.desktopWindow.edgeFlashes
+    const chosen = Number(prefs.get('edgeFlashes', fallbackOk))
     if (!Number.isFinite(chosen)) return fallbackOk
-    return Math.min(10_000, Math.max(0, Math.trunc(chosen)))
+    return clamp(chosen)
   }
   const startedAt = nowMs()
   const companion = {
@@ -1426,10 +1420,8 @@ const clientReports = []
           enabled: windowConfig.edgeGlow !== false,
           /* The user's own switch, independent of the config default. */
           pref: prefs.get('edgeGlow', true) !== false,
-          /* Milliseconds the glow keeps going after the first input. */
-          dismissMs: edgeDismissMs(),
-          /* Milliseconds the glow stays visible even if you were moving the mouse when it lit. */
-          minFlashMs: edgeMinFlashMs(),
+          /* Blinks still shown after the first input; the menus in the card and tray set it. */
+          flashes: edgeFlashes(),
           launched: edge.launched,
           running: Boolean(edge.handle),
           lastExit: edge.lastExit,
@@ -1642,16 +1634,16 @@ const clientReports = []
           sendJson(res, 200, { ok: true, running: Boolean(tray.handle) })
           return
         }
-        if (action === 'edge-grace') {
-          /* Change how long the glow lingers after input. The script only reads it at start,
-             so an already running glow is restarted to pick the new value up. */
-          const raw = Number(body?.ms)
+        if (action === 'edge-flashes') {
+          /* Change how many blinks the glow shows after input. The script only reads it at
+             start, so an already running glow is restarted to pick the new value up. */
+          const raw = Number(body?.flashes)
           if (!Number.isFinite(raw)) {
-            sendJson(res, 400, { error: 'ms must be a number' })
+            sendJson(res, 400, { error: 'flashes must be a number' })
             return
           }
-          const ms = Math.min(10_000, Math.max(0, Math.trunc(raw)))
-          prefs.set('edgeDismissMs', ms)
+          const flashes = Math.min(10, Math.max(1, Math.trunc(raw)))
+          prefs.set('edgeFlashes', flashes)
           if (edge.handle) {
             edge.relaunch = true
             try {
@@ -1664,7 +1656,7 @@ const clientReports = []
             edge.lastLaunchAt = 0
             launchEdge()
           }
-          sendJson(res, 200, { ok: true, ms, running: edgeAllowed() })
+          sendJson(res, 200, { ok: true, flashes, running: edgeAllowed() })
           return
         }
         if (action === 'edge') {
@@ -2234,10 +2226,8 @@ const clientReports = []
           String(Number(windowConfig.refreshMs) || 1000),
           '-Thickness',
           String(thickness),
-          '-GraceMs',
-          String(edgeDismissMs()),
-          '-MinFlashMs',
-          String(edgeMinFlashMs()),
+          '-Flashes',
+          String(edgeFlashes()),
         ],
         cwd: dirname(script),
         stdio: {

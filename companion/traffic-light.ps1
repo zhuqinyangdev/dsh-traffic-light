@@ -687,20 +687,20 @@ $script:miEdge.Add_Click({
 })
 $menu.Items.Add($script:miEdge) | Out-Null
 
-# how long the glow keeps breathing after the first mouse/keyboard input
+# how many more blinks the glow shows after the first mouse/keyboard input
 $script:miGrace = New-Object System.Windows.Controls.MenuItem
-$script:miGrace.Header = '熄灭延迟'
+$script:miGrace.Header = '熄灭前再闪'
 $menu.Items.Add($script:miGrace) | Out-Null
 $script:graceItems = @{}
-foreach ($step in @(500, 1000, 1500, 2000, 3000, 5000)) {
+foreach ($step in @(1, 2, 3, 5)) {
     $item = New-Object System.Windows.Controls.MenuItem
-    $label = ('{0} 秒' -f ($step / 1000))
+    $label = ('{0} 下' -f $step)
     $item.Header = $label
     $item.IsCheckable = $true
     $item.Tag = $step
     $item.Add_Click({
         param($s, $e)
-        try { Invoke-Post ($stateUrl + '/desktop') @{ action = 'edge-grace'; ms = [int]$s.Tag } } catch { }
+        try { Invoke-Post ($stateUrl + '/desktop') @{ action = 'edge-flashes'; flashes = [int]$s.Tag } } catch { }
         foreach ($other in $script:graceItems.Values) { $other.IsChecked = $false }
         $s.IsChecked = $true
     })
@@ -808,11 +808,11 @@ function Render($data) {
     # sync it here (Render runs every poll, always before the user can open the menu).
     if ($null -ne $script:miEdge -and $null -ne $data.desktop -and $null -ne $data.desktop.edge) {
         $script:miEdge.IsChecked = [bool]$data.desktop.edge.running
-        # Check the delay that the host is actually using.
-        $ms = 0
-        if ($null -ne $data.desktop.edge.dismissMs) { $ms = [int]$data.desktop.edge.dismissMs }
+        # Check the blink count that the host is actually using.
+        $flashes = 0
+        if ($null -ne $data.desktop.edge.flashes) { $flashes = [int]$data.desktop.edge.flashes }
         foreach ($key in $script:graceItems.Keys) {
-            $script:graceItems[$key].IsChecked = ([int]$key -eq $ms)
+            $script:graceItems[$key].IsChecked = ([int]$key -eq $flashes)
         }
         $script:miGrace.IsEnabled = [bool]$data.desktop.edge.running
     }

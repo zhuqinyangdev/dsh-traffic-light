@@ -1406,6 +1406,11 @@ const clientReports = []
         platform: process.platform,
         launched: companion.launched,
         running: Boolean(companion.handle),
+        /* The OS pid, so /state can be checked against the task list while debugging. */
+        pid: Number(companion.pid) || null,
+        /* How long ago the card last asked for state: a dead poller shows up here. */
+        seenAgoMs: companion.seenAt ? nowMs() - companion.seenAt : null,
+        exits: companion.exits ?? 0,
         reveal: companion.reveal,
         lastExit: companion.lastExit,
         error: companion.error,
@@ -1417,6 +1422,7 @@ const clientReports = []
           enabled: windowConfig.tray !== false,
           launched: tray.launched,
           running: Boolean(tray.handle),
+          exits: tray.exits ?? 0,
           lastExit: tray.lastExit,
           error: tray.error,
         },
@@ -1476,11 +1482,29 @@ const clientReports = []
     }
   }
 
+  /* Each desktop surface polls with ?who=card|tray|edge&pid=<pid>. That both proves the child
+     is alive (its process may be gone while we still hold a handle) and lets /state show the
+     real pid instead of guessing. */
+  const touchSurface = (req) => {
+    try {
+      const who = new URL(String(req.url ?? ""), "http://127.0.0.1").searchParams.get("who")
+      if (!who) return
+      const pid = Number(new URL(String(req.url ?? ""), "http://127.0.0.1").searchParams.get("pid"))
+      const target = who === "card" ? companion : who === "tray" ? tray : who === "edge" ? edge : null
+      if (!target) return
+      target.seenAt = nowMs()
+      if (Number.isFinite(pid) && pid > 0) target.pid = pid
+    } catch {
+      /* a malformed query string must never break the state endpoint */
+    }
+  }
+
   ctx.effect(() =>
     ctx.webServer.register({
       kind: 'exact',
       path: statePath,
       handler: (req, res) => {
+        touchSurface(req)
         if (req.method !== 'GET' && req.method !== 'HEAD') {
           sendJson(res, 405, { error: 'method not allowed' })
           return
@@ -2103,13 +2127,19 @@ const clientReports = []
              in a different way. Retrying beats leaving the user with no window at all. */
           const code = Number(outcome?.exitCode)
           const lived = nowMs() - (companion.startedAt ?? 0)
-          const retryable = code === 3 || (code === 1 && lived < 5000)
-          if (retryable && companion.attempts < 2 && windowConfig.enabled !== false) {
+          companion.exits = (companion.exits ?? 0) + 1
+          /* 4 = the desktop half stepped aside because this host stopped answering for a
+             long stretch. That is an expected hand-off, not a broken script: it gets its own
+             (larger) retry budget, because a burst of slow polls must not leave the user with
+             no window at all. */
+          const transient = code === 4 ? companion.attempts < 8 : companion.attempts < 2
+          const retryable = code === 4 || code === 3 || (code === 1 && lived < 5000)
+          if (retryable && transient && windowConfig.enabled !== false) {
             companion.attempts += 1
             companion.lastLaunchAt = 0
             setTimeout(() => {
               launchCompanion()
-            }, 1200)
+            }, code === 4 ? 800 : 1200)
           }
         })
         .catch((error) => {
@@ -2177,13 +2207,19 @@ const clientReports = []
              the notification area, so try again shortly instead of going dark. */
           const code = Number(outcome?.exitCode)
           const lived = nowMs() - (tray.startedAt ?? 0)
-          const retryable = code === 3 || (code === 1 && lived < 5000)
-          if (retryable && tray.attempts < 2 && windowConfig.tray !== false) {
+          tray.exits = (tray.exits ?? 0) + 1
+          /* 4 = the desktop half stepped aside because this host stopped answering for a
+             long stretch. That is an expected hand-off, not a broken script: it gets its own
+             (larger) retry budget, because a burst of slow polls must not leave the user with
+             no window at all. */
+          const transient = code === 4 ? tray.attempts < 8 : tray.attempts < 2
+          const retryable = code === 4 || code === 3 || (code === 1 && lived < 5000)
+          if (retryable && transient && windowConfig.tray !== false) {
             tray.attempts += 1
             tray.lastLaunchAt = 0
             setTimeout(() => {
               launchTray()
-            }, 1200)
+            }, code === 4 ? 800 : 1200)
           }
         })
         .catch((error) => {
@@ -2266,13 +2302,19 @@ const clientReports = []
           }
           const code = Number(outcome?.exitCode)
           const lived = nowMs() - (edge.startedAt ?? 0)
-          const retryable = code === 3 || (code === 1 && lived < 5000)
-          if (retryable && edge.attempts < 2 && edgeAllowed()) {
+          edge.exits = (edge.exits ?? 0) + 1
+          /* 4 = the desktop half stepped aside because this host stopped answering for a
+             long stretch. That is an expected hand-off, not a broken script: it gets its own
+             (larger) retry budget, because a burst of slow polls must not leave the user with
+             no window at all. */
+          const transient = code === 4 ? edge.attempts < 8 : edge.attempts < 2
+          const retryable = code === 4 || code === 3 || (code === 1 && lived < 5000)
+          if (retryable && transient && edgeAllowed()) {
             edge.attempts += 1
             edge.lastLaunchAt = 0
             setTimeout(() => {
               launchEdge()
-            }, 1200)
+            }, code === 4 ? 800 : 1200)
           }
         })
         .catch((error) => {
@@ -2531,10 +2573,51 @@ const clientReports = []
      launched exactly once per plugin load, which means the user lost every status surface until
      the app restarted. This supervisor brings them back, but respects a deliberate dismissal. */
   const supervisor = { cardAt: 0, trayAt: 0, edgeAt: 0 }
+  /* A handle can outlive its process when the exit notification never arrives (the child was
+     killed from outside, or the runtime missed the reap). /state then keeps saying "running"
+     while no window exists - and worse, the supervisor never relaunches anything. Ask the OS. */
+  const handleAlive = (handle) => {
+    const pid = Number(handle?.pid)
+    if (!Number.isFinite(pid) || pid <= 0) return true
+    try {
+      process.kill(pid, 0)
+      return true
+    } catch {
+      return false
+    }
+  }
+
   const ensureDesktopProcesses = () => {
     const at = nowMs()
+    if (companion.handle && !handleAlive(companion.handle)) {
+      try { companion.handle.terminate?.() } catch { /* already gone */ }
+      companion.handle = null
+      companion.error = 'the window process disappeared (supervisor will relaunch it)'
+      companion.lastLaunchAt = 0
+    }
+    if (tray.handle && !handleAlive(tray.handle)) {
+      try { tray.handle.terminate?.() } catch { /* already gone */ }
+      tray.handle = null
+      tray.lastLaunchAt = 0
+    }
+    if (edge.handle && !handleAlive(edge.handle)) {
+      try { edge.handle.terminate?.() } catch { /* already gone */ }
+      edge.handle = null
+      edge.lastLaunchAt = 0
+    }
+    /* A child that stopped polling its own state endpoint is no longer useful even when the
+       process is still around (a wedged UI thread paints nothing). 120 s of silence is far
+       beyond a healthy card (it polls every second), so treating it as gone is safe. */
+    for (const target of [companion, tray, edge]) {
+      if (!target.handle || !target.seenAt) continue
+      if (at - target.seenAt <= 120_000) continue
+      try { target.handle.terminate?.() } catch { /* already gone */ }
+      target.handle = null
+      target.lastLaunchAt = 0
+      target.error = 'the window stopped answering its state poll (supervisor will relaunch it)'
+    }
     if (windowConfig.enabled !== false && !companion.handle && at - companion.closedAt > 10 * 60_000 && at >= supervisor.cardAt) {
-      /* At most one attempt every 20s: a genuinely broken script must not spawn a process
+      /* At most one attempt every 8s: a genuinely broken script must not spawn a process
          every tick, but a transient failure still recovers on its own. */
       supervisor.cardAt = at + 20_000
       companion.attempts = 0

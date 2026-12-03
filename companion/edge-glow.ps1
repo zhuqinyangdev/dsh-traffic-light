@@ -200,11 +200,12 @@ foreach ($spec in $specs) {
 # ---------------------------------------------------------------- http helpers
 
 $script:stateUrl = $BaseUrl.TrimEnd('/')
+$script:pollUrl = "$script:stateUrl`?who=edge&pid=$PID"
 
 function Invoke-State {
-    $request = [System.Net.WebRequest]::Create($script:stateUrl)
+    $request = [System.Net.WebRequest]::Create($script:pollUrl)
     $request.Proxy = $null
-    $request.Timeout = 1500
+    $request.Timeout = 4000
     $response = $request.GetResponse()
     try {
         $stream = $response.GetResponseStream()
@@ -452,8 +453,8 @@ $tick.Add_Tick({
                 }
                 # 45 s of start-up tolerance: the host web server may not be listening yet
                 # right after a restart, and that must not be mistaken for "nothing to show".
-                if (-not $ok -and $script:failures -ge 3 -and (($now - $script:bornAt).TotalSeconds -gt 45)) {
-                    $script:exitCode = 0
+                if (-not $ok -and $script:failures -ge 10 -and (($now - $script:bornAt).TotalSeconds -gt 90)) {
+                    $script:exitCode = 4
                     [System.Windows.Threading.Dispatcher]::CurrentDispatcher.InvokeShutdown()
                     return
                 }

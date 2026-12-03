@@ -53,6 +53,9 @@ $uri = [uri]$BaseUrl
 $root = $uri.GetLeftPart([System.UriPartial]::Authority)
 $stateUrl = $BaseUrl.TrimEnd('/')
 $readUrl = "$stateUrl/read"
+# Tag every poll with who is asking: that is how the host tells a live window from a dead
+# handle it never got an exit notification for.
+$pollUrl = "$stateUrl`?who=card&pid=$PID"
 $focusUrl = "$stateUrl/focus"
 
 $PALETTE = @{
@@ -182,7 +185,7 @@ function Queue-SaveUiState {
 
 
 function Invoke-State {
-    $req = [System.Net.WebRequest]::Create($stateUrl)
+    $req = [System.Net.WebRequest]::Create($pollUrl)
     $req.Timeout = 900
     $req.Proxy = $null
     $resp = $req.GetResponse()
@@ -1055,18 +1058,26 @@ $tick.Add_Tick({
         }
         Render $data
     } catch {
-        try { Add-Content -LiteralPath (Join-Path $env:LOCALAPPDATA 'dsh-traffic-light\companion-error.log') -Value ((Get-Date -Format 'HH:mm:ss') + ' ' + $_.Exception.Message + ' @ ' + $_.InvocationInfo.ScriptLineNumber) } catch { }
         $script:failures++
+        # Log the first miss of a streak and every thirtieth after it: a busy host can miss a
+        # poll or two without anything being wrong, and a line per second grew this file past
+        # 800 KB of noise that buried the real startup errors.
+        if ($script:failures -eq 1 -or ($script:failures % 30) -eq 0) {
+            try { Add-Content -LiteralPath (Join-Path $env:LOCALAPPDATA 'dsh-traffic-light\companion-error.log') -Value ((Get-Date -Format 'HH:mm:ss') + ' #' + $script:failures + ' ' + $_.Exception.Message + ' @ ' + $_.InvocationInfo.ScriptLineNumber) } catch { }
+        }
         # While the host is still booting its web server, connection refusals are expected -
         # quitting after three of them is exactly how the card used to disappear for good
-        # (nothing relaunched it). Give startup a grace window before honouring the rule.
+        # (nothing relaunched it). A short timeout used to turn a slow poll into the same
+        # false verdict, so the streak (not the count alone) has to be long before we quit.
         $uptime = ((Get-Date) - $script:bootAt).TotalSeconds
-        if ($script:failures -ge 3 -and $uptime -gt 45) {
-            # host gone: stop polling and disappear
+        if ($script:failures -ge 10 -and $uptime -gt 90) {
+            # The host has been unreachable for a long stretch: stop polling and disappear,
+            # telling the host (code 4) that this was a hand-off, not a script error.
             $script:stopping = $true
             $tick.Stop()
             $blink.Stop()
             $win.Close()
+            exit 4
         }
     }
 })

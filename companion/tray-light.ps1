@@ -44,6 +44,7 @@ $script:stateUrl = $BaseUrl.TrimEnd('/')
 # Do not "replace /state" here: that yields /api/traffic-light/read, which the host answers
 # with 401 and turns every tray action into a silent no-op.
 $script:readUrl = "$script:stateUrl/read"
+$script:pollUrl = "$script:stateUrl`?who=tray&pid=$PID"
 $script:desktopUrl = "$script:stateUrl/desktop"
 $script:focusUrl = "$script:stateUrl/focus"
 $script:focusAckUrl = "$script:stateUrl/focus/ack"
@@ -56,8 +57,8 @@ $script:iconSig = ''
 $script:stopping = $false
 
 function Invoke-State {
-    $req = [System.Net.WebRequest]::Create($script:stateUrl)
-    $req.Timeout = 1200
+    $req = [System.Net.WebRequest]::Create($script:pollUrl)
+    $req.Timeout = 4000
     $req.Proxy = $null
     $resp = $req.GetResponse()
     try {
@@ -79,7 +80,7 @@ function Invoke-Post($url, $payload) {
     $req = [System.Net.WebRequest]::Create($url)
     $req.Method = 'POST'
     $req.ContentType = 'application/json; charset=utf-8'
-    $req.Timeout = 1500
+    $req.Timeout = 3000
     $req.Proxy = $null
     $req.ContentLength = $bytes.Length
     $stream = $req.GetRequestStream()
@@ -404,7 +405,12 @@ $script:timer.add_Tick({
         # how the lamp used to vanish until the next restart, so wait out a grace window.
         $script:failures = $script:failures + 1
         $uptime = ((Get-Date) - $script:bootAt).TotalSeconds
-        if ($script:failures -ge 3 -and $uptime -gt 45) { Stop-Tray }
+        # Ten misses, and only after 90 s of runtime: a slow poll on a busy host is not a dead
+        # host, and quitting on three of them is how the lamp used to vanish mid-session.
+        if ($script:failures -ge 10 -and $uptime -gt 90) {
+            Stop-Tray
+            exit 4
+        }
         return
     }
 

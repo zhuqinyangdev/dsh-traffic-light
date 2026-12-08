@@ -2,7 +2,9 @@ window.__ModuleLoader__.load({
   id: 'dsh-traffic-light',
   factory(require) {
     const React = require('react')
-    const POLL_MS = 1000
+    /* Clicking a lamp becomes visible on the next poll, so the poll interval is really a input
+       latency: 500 ms halves the worst case and costs two loopback requests per second. */
+    const POLL_MS = 500
     const STORE_KEY = 'dsh-traffic-light:ui'
 
     const COLORS = {
@@ -128,6 +130,66 @@ window.__ModuleLoader__.load({
       }
     }
 
+    /* Landing on a session is only useful when it lands where the work stopped. The app keeps
+       its own follow-tail state and hands out no service for it, so drive the real scroll
+       container directly - repeatedly, because a swapped view keeps growing as messages mount
+       and a single scroll would stop short. */
+    const conversationScroller = () => {
+      const marked = document.querySelector('[data-conversation-scroll]')
+      if (marked && marked.scrollHeight - marked.clientHeight > 8) return marked
+      /* Fallback: the nearest vertically scrollable ancestor of the composer seat. */
+      let node = document.querySelector('[data-composer-seat]')
+      while (node) {
+        const style = window.getComputedStyle(node)
+        if (/(auto|scroll|overlay)/.test(String(style.overflowY)) && node.scrollHeight - node.clientHeight > 8) {
+          return node
+        }
+        node = node.parentElement
+      }
+      return marked ?? null
+    }
+
+    let scrollRun = 0
+
+    const scrollToLatest = (label) => {
+      const token = ++scrollRun
+      const startedAt = Date.now()
+      let element = null
+      let distance = null
+      /* Readers win: any deliberate scroll cancels the pull to the bottom. */
+      const cancel = () => {
+        scrollRun++
+      }
+      window.addEventListener('wheel', cancel, { passive: true, once: true })
+      window.addEventListener('touchstart', cancel, { passive: true, once: true })
+      let from = null
+      let seen = null
+      const step = () => {
+        if (scrollRun !== token) return
+        element = element && element.isConnected ? element : conversationScroller()
+        if (element) {
+          const before = element.scrollHeight - element.scrollTop - element.clientHeight
+          /* The first frames still scroll the *old* view (React swaps a frame later), so record
+             the starting distance for whichever container ends up being the destination. */
+          if (element !== seen) {
+            seen = element
+            from = before
+          }
+          element.scrollTop = element.scrollHeight
+          distance = element.scrollHeight - element.scrollTop - element.clientHeight
+        }
+        if (Date.now() - startedAt > 3000) {
+          const marked = Boolean(element && element.hasAttribute('data-conversation-scroll'))
+          report(
+            'scroll-bottom',
+            `${label} from=${from ?? '-'} to=${distance ?? '-'} h=${element ? element.clientHeight : '-'} sh=${element ? element.scrollHeight : '-'} marked=${marked} tag=${element ? element.tagName : '-'}`,
+          )
+          return
+        }
+        setTimeout(step, 120)
+      }
+      step()
+    }
     /* `uiWorkspace.openSession` synchronously swaps the main view reference; the target may be
        any known Session id. A stale in-flight navigation can still commit later, so begin a
        fresh navigation first to abort whatever the app had pending. */
@@ -151,6 +213,8 @@ window.__ModuleLoader__.load({
         try {
           workspace.openSession(String(id))
           report(label, `title=${document.title}`, id)
+          /* Start pulling immediately: the view swaps right away, then grows. */
+          scrollToLatest(label)
           return true
         } catch (error) {
           report('focus-open-error', String((error && (error.stack || error.message)) || error).slice(0, 300), id)
@@ -356,7 +420,25 @@ window.__ModuleLoader__.load({
             })
         }
         tick()
-        report('client-boot', 'v9', null)
+        report('client-boot', 'v10', null)
+        /* One-shot probe: proves from the host side that the scroll hook found a real container. */
+        setTimeout(() => {
+          let line = ''
+          try {
+            const marked = document.querySelector('[data-conversation-scroll]')
+            const found = conversationScroller()
+            line = JSON.stringify({
+              marked: Boolean(marked),
+              markedHeight: marked ? [marked.clientHeight, marked.scrollHeight] : null,
+              picked: found ? found.tagName : null,
+              pickedHeight: found ? [found.clientHeight, found.scrollHeight] : null,
+              seats: document.querySelectorAll('[data-composer-seat]').length,
+            })
+          } catch (error) {
+            line = 'probe failed: ' + String(error && error.message ? error.message : error)
+          }
+          report('scroll-probe', line)
+        }, 1500)
         /* One-shot geometry probe: when someone reports "I cannot find the capsule", the host
            side can read this from /state instead of guessing from screenshots. */
         const geomProbe = setTimeout(() => {

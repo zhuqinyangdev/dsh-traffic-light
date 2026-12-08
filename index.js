@@ -1410,6 +1410,8 @@ const clientReports = []
         pid: Number(companion.pid) || null,
         /* How long ago the card last asked for state: a dead poller shows up here. */
         seenAgoMs: companion.seenAt ? nowMs() - companion.seenAt : null,
+        /* The resident foreground helper: writes count clicks it served without a spawn. */
+        focus: { daemon: Boolean(focusDaemon.handle), writes: focusDaemon.writes, error: focusDaemon.error },
         exits: companion.exits ?? 0,
         reveal: companion.reveal,
         lastExit: companion.lastExit,
@@ -1998,6 +2000,51 @@ const clientReports = []
   /* Bring the Harness window forward so a click on the card lands somewhere the user can
      see: the Client half switches sessions only while its page is alive, and a minimized
      window also throttles its 1s poll. */
+  const focusDaemonScript = () => {
+    try {
+      return join(dirname(fileURLToPath(import.meta.url)), 'companion', 'focus-daemon.ps1')
+    } catch {
+      return null
+    }
+  }
+
+  /* Starting PowerShell per click cost ~1.3 s before the window even moved. Keep one child
+     alive instead and feed it a line per click: measured 0.2 s from write to raised window. */
+  const focusDaemon = { handle: null, lastLaunchAt: 0, writes: 0, error: null }
+
+  const launchFocusDaemon = () => {
+    if (!IS_WINDOWS) return null
+    if (focusDaemon.handle) return focusDaemon.handle
+    const subprocess = ctx.get('subprocess')
+    if (typeof subprocess?.spawn !== 'function') return null
+    const script = focusDaemonScript()
+    if (!script) return null
+    try {
+      const handle = subprocess.spawn({
+        argv: ['powershell.exe', '-NoProfile', '-NonInteractive', '-STA', '-ExecutionPolicy', 'Bypass', '-File', script],
+        cwd: dirname(script),
+        stdio: { stdin: 'pipe', stdout: { maxBytes: 4096 }, stderr: { maxBytes: 4096 } },
+        graceMs: 3000,
+      })
+      focusDaemon.handle = handle
+      focusDaemon.lastLaunchAt = nowMs()
+      focusDaemon.error = null
+      Promise.resolve(handle?.done)
+        .then(() => {
+          if (focusDaemon.handle === handle) focusDaemon.handle = null
+        })
+        .catch((error) => {
+          if (focusDaemon.handle === handle) focusDaemon.handle = null
+          focusDaemon.error = errorText(error)
+        })
+      return handle
+    } catch (error) {
+      focusDaemon.error = errorText(error)
+      logFocus('daemon-spawn-failed', focusDaemon.error)
+      return null
+    }
+  }
+
   const focusScript = () => {
     try {
       return join(dirname(fileURLToPath(import.meta.url)), 'companion', 'focus-window.ps1')
@@ -2015,6 +2062,21 @@ const clientReports = []
     const at = nowMs()
     if (at - lastForegroundAt < 700) return
     lastForegroundAt = at
+    /* Fast path: a resident helper turns "raise the window" into one line on stdin. */
+    const daemon = launchFocusDaemon()
+    const stdin = daemon?.stdin
+    if (stdin) {
+      try {
+        stdin.write('focus\n')
+        focusDaemon.writes += 1
+        logFocus('daemon', 'writes=' + focusDaemon.writes)
+        return
+      } catch (error) {
+        focusDaemon.error = errorText(error)
+        focusDaemon.handle = null
+        logFocus('daemon-write-failed', focusDaemon.error)
+      }
+    }
     const script = focusScript()
     if (!script) return
     try {
@@ -2347,6 +2409,19 @@ const clientReports = []
     } catch {
       /* already gone */
     }
+    /* The focus helper is a long-lived child: ask it to quit, then make sure it is gone,
+       otherwise every plugin reload would leave another idle PowerShell behind. */
+    try {
+      focusDaemon.handle?.stdin?.write('quit\n')
+    } catch {
+      /* stdin may already be closed */
+    }
+    try {
+      focusDaemon.handle?.terminate?.()
+    } catch {
+      /* already gone */
+    }
+    focusDaemon.handle = null
     readStore.dispose()
     prefs.dispose()
   })
@@ -2356,6 +2431,7 @@ const clientReports = []
       launchCompanion()
       launchTray()
       launchEdge()
+      launchFocusDaemon()
     }, 2500)
     if (typeof boot.unref === 'function') boot.unref()
     return () => clearTimeout(boot)

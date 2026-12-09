@@ -632,6 +632,18 @@ const clientReports = []
     if (!id || !event) return
     const light = lightFor(id)
     const data = event.data ?? {}
+    /* Titles are durable log-only state: a forked/seeded session starts with the source
+       title and only owns its own one after this event lands. Without this the card kept
+       the pre-fork name until the 60s TTL happened to expire. */
+    if (event.type === 'session/title') {
+      const next = typeof data?.title === 'string' ? data.title.trim() : ''
+      recordProbe('title-event', { id: String(id).slice(-8), title: next || null })
+      if (next) {
+        titles.set(String(id), { title: next, at: nowMs() })
+        light.title = next
+      }
+      return
+    }
     if (event.type === 'tool/call' || event.type === 'tool/result') {
       recordProbe(event.type, {
         keys: Object.keys(data),
@@ -840,6 +852,10 @@ const clientReports = []
           recordProbe('permission-clear', { id: String(id).slice(-8), why: 'turn-end' })
         }
         light.endedReason = endedLabel(reason.kind)
+        /* A forked session inherits the source title through its seeded log; its own title
+           event usually lands during this turn. Drop the cached value so the next sweep
+           re-reads it instead of serving the pre-fork name for another full TTL. */
+        titles.delete(String(id))
         light.running = false
         light.tool = null
         light.toolSince = null
@@ -1153,9 +1169,17 @@ const clientReports = []
 
   /* ------------------------------------------------------------- snapshots */
 
+  /* A sub-agent session is a *part* of its parent turn, so it is drawn as a badge on the
+     parent lamp. A forked session is the opposite: its own conversation, same cwd, no
+     `origin`, `delegationDepth` 0 — it must get its own light even though it carries
+     `parentSession`. Classifying by "has a parent" merged a fork into the old session,
+     which is why the card kept showing the pre-fork title. */
+  const isSubAgentLight = (light) => light.origin === 'subagent'
+
   const childrenOf = () => {
     const counts = new Map()
     for (const light of lights.values()) {
+      if (!isSubAgentLight(light)) continue
       if (!light.parentSessionId) continue
       if (!lights.has(light.parentSessionId)) continue
       counts.set(light.parentSessionId, (counts.get(light.parentSessionId) ?? 0) + 1)
@@ -1261,7 +1285,8 @@ const clientReports = []
             : null
       const color = pending ? 'red-blink' : colorOf(light, unread)
       const children = counts.get(light.sessionId) ?? 0
-      const isChild = Boolean(light.parentSessionId && lights.has(light.parentSessionId))
+      const isChild = Boolean(isSubAgentLight(light) && light.parentSessionId && lights.has(light.parentSessionId))
+      const forkOf = !isChild && light.parentSessionId ? light.parentSessionId : null
 
       if (!isChild) {
         if (pending) summary.waiting += 1
@@ -1289,6 +1314,7 @@ const clientReports = []
         cwd: light.cwd,
         origin: light.origin ?? null,
         parentId: isChild ? light.parentSessionId : null,
+        forkOf,
         children,
         state: pending ? STATE.WAITING : light.state,
         color,
@@ -1539,7 +1565,8 @@ const clientReports = []
         if (body?.all === true) {
           const ids = []
           for (const light of lights.values()) {
-            if (light.state === STATE.DONE && !(light.parentSessionId && lights.has(light.parentSessionId))) ids.push(light.sessionId)
+            const isChild = isSubAgentLight(light) && light.parentSessionId && lights.has(light.parentSessionId)
+            if (light.state === STATE.DONE && !isChild) ids.push(light.sessionId)
             acknowledge(light)
           }
           readStore.markAll(ids)
@@ -2582,7 +2609,9 @@ const clientReports = []
       if (!agent?.id) continue
       live.add(String(agent.id))
       const light = lightFor(agent.id)
-      if (!titles.has(light.sessionId) && !light.title) refreshTitle(light)
+      /* TTL-guarded: cheap when the title is fresh, a real read when it expires. Also covers
+         sessions whose title changed without a live event reaching us (restored, forked). */
+      refreshTitle(light)
     }
     for (const [id, light] of lights) {
       if (light.running && !live.has(id)) {

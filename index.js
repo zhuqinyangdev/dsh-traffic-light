@@ -1248,6 +1248,16 @@ const clientReports = []
     const summary = { running: 0, waiting: 0, error: 0, anomaly: 0, done: 0, unread: 0, idle: 0, total: 0 }
     const sessions = []
     const remote = remotePendingBySession()
+    /* A fork starts from a copy of the source log, so two lamps can legitimately carry the
+       exact same title and workspace. Count the collisions first: the second and later
+       lamps get a short id suffix so "which one is the new session" stops being a guess. */
+    const labelKeys = new Map()
+    for (const light of lights.values()) {
+      const space = workspaceName(light.cwd)
+      const text = light.title || space || shortId(light.sessionId)
+      const key = space && light.title ? `${text} · ${space}` : text
+      labelKeys.set(key, (labelKeys.get(key) ?? 0) + 1)
+    }
 
     for (const light of lights.values()) {
       const key = String(light.sessionId)
@@ -1302,7 +1312,8 @@ const clientReports = []
       const base = light.title || workspace || shortId(light.sessionId)
       /* No data-level truncation: both surfaces ellipsize to whatever width they
          actually have, so a wide card can show the whole title. */
-      const label = workspace && light.title ? `${base} · ${workspace}` : base
+      const plainLabel = workspace && light.title ? `${base} · ${workspace}` : base
+      const label = (labelKeys.get(plainLabel) ?? 0) > 1 ? `${plainLabel} · ${shortId(light.sessionId)}` : plainLabel
       const elapsedMs = light.startedAt ? Math.max(0, (light.completedAt ?? at) - light.startedAt) : 0
 
       sessions.push({

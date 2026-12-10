@@ -65,6 +65,8 @@ plugin_manager action=install_bundle target=E:\Data\DeepSeek\dsh-traffic-light
 
 修改代码后需要 `remove_bundle` + `install_bundle` 才会重新加载（桌面小窗会在重新加载时自动重启）。
 
+不想用 git 的话，可以直接装 GitHub Release 里的离线包：每个 `v*` 标签发布时 CI（见[发布](#发布让同事在添加插件里直接装)）会自动挂上 `dsh-traffic-light-<版本>.zip` 和 `.tgz`。下载 zip 解压后按上面的本地目录方式装即可。
+
 ## 配置（可选）
 
 通过 bundle patch 的 `config` 传给 `apply(ctx, config)`：
@@ -156,6 +158,23 @@ npm publish        # 需要 package.json 里没有 "private": true（本仓库�
 
 插件商店 → 发布 → 填 Markdown 介绍 + 配 GitHub / npm token → 一键发布（自动建仓、打 `dsh-plugin` topic、推 release、npm publish），发布前会过安全扫描与 8 项质量门禁。
 
+### 自动发版（GitHub Actions）
+
+`.github/workflows/release.yml`：推 `v*` 标签（或手动 `workflow_dispatch`）后，GitHub 上自动完成「校验 → 打包 → 建 Release」：
+
+1. `node --check` 宿主半（`index.js` 按 ESM 校验）与客户端半（`client.js`），并 `JSON.parse` 校验 `package.json` 与 `locale/*.json`；
+2. 用 PowerShell 的 `Parser::ParseFile` 逐个校验 `companion/*.ps1`——**漏掉 UTF-8 BOM 的中文乱码会在这里被挡住**；
+3. `npm pack` 出 `dsh-traffic-light-<版本>.tgz`，`git archive` 出离线 `dsh-traffic-light-<版本>.zip`；
+4. 检查标签与 `package.json` 版本是否一致（不一致直接失败，不会发错版）；
+5. `gh release create`（已存在则 `gh release upload --clobber`），附件就是上面两个包。
+
+所以发版只要三步：
+
+```powershell
+git tag v1.0.59
+git push origin main --tags
+```
+
 ### 质量门禁自查（发布前）
 
 - `package.json`：`name` / `version` / `description` / `license` / `keywords`（含 `dsh-plugin`）/ `exports` 齐全，**不能有 `private: true`**
@@ -164,6 +183,10 @@ npm publish        # 需要 package.json 里没有 "private": true（本仓库�
 - 版本号与 README 更新日志、profile 里的安装来源一致（商店的 version-guard 会核对）
 
 ## 更新日志
+
+### 1.0.59
+
+发布自动化，运行时行为无变化：新增 `.github/workflows/release.yml`，推 `v*` 标签即自动校验语法（宿主/客户端/locale/companion 脚本）、打 tgz 与离线 zip、建 GitHub Release 并挂附件（标签与版本号不一致会直接失败）。`package.json` 补上 `repository` / `homepage` / `bugs`。
 
 ### 1.0.58
 

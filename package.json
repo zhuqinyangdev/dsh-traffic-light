@@ -1,8 +1,16 @@
 {
     "name":  "dsh-traffic-light",
-    "version":  "1.0.58",
+    "version":  "1.0.59",
     "type":  "module",
     "description":  "Traffic lights for DSH sessions: one lamp per session, inside the app frame and in a desktop always-on-top window.",
+    "repository":  {
+                       "type":  "git",
+                       "url":  "git+https://github.com/zhuqinyangdev/dsh-traffic-light.git"
+                   },
+    "homepage":  "https://github.com/zhuqinyangdev/dsh-traffic-light#readme",
+    "bugs":  {
+                 "url":  "https://github.com/zhuqinyangdev/dsh-traffic-light/issues"
+             },
     "license":  "MIT",
     "author":  "zhuqinyang \u003cqinyangzhu@cybstar.com\u003e",
     "keywords":  [

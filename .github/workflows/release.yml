@@ -1,0 +1,104 @@
+name: Release Prebuilt Tarball
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      # No dependencies and no build step: index.js is the host half, client.js is loaded
+      # by the browser as a plain script, so the only thing worth guarding here is syntax.
+      - name: Syntax check (host, client and locale files)
+        shell: bash
+        run: |
+          cp index.js /tmp/index.mjs
+          node --check /tmp/index.mjs
+          node --check client.js
+          node -e '
+            const fs = require("fs");
+            for (const file of ["package.json", "locale/zh.json", "locale/en.json"]) {
+              JSON.parse(fs.readFileSync(file, "utf8"));
+              console.log("ok " + file);
+            }
+          '
+
+      # The companion windows are PowerShell: a stray edit that drops the UTF-8 BOM parses
+      # as mojibake on Windows PowerShell 5.1, so reject anything that does not parse.
+      - name: Syntax check (companion PowerShell scripts)
+        shell: pwsh
+        run: |
+          $failed = $false
+          Get-ChildItem companion -Filter *.ps1 | ForEach-Object {
+            $errors = $null
+            [System.Management.Automation.Language.Parser]::ParseFile($_.FullName, [ref]$null, [ref]$errors) | Out-Null
+            if ($errors -and $errors.Count -gt 0) {
+              Write-Host "::error file=$($_.Name)::$($errors[0].Message)"
+              $failed = $true
+            } else {
+              Write-Host "ok $($_.Name)"
+            }
+          }
+          if ($failed) { exit 1 }
+
+      - name: Pack tarball
+        run: npm pack
+
+      - name: Build offline zip
+        shell: bash
+        run: |
+          VERSION="$(node -p "require('./package.json').version")"
+          git archive --format=zip --prefix=dsh-traffic-light/ -o "dsh-traffic-light-${VERSION}.zip" HEAD
+
+      - name: Resolve version and tag
+        id: meta
+        shell: bash
+        run: |
+          VERSION="$(node -p "require('./package.json').version")"
+          TARBALL="dsh-traffic-light-${VERSION}.tgz"
+          ZIP="dsh-traffic-light-${VERSION}.zip"
+          for ARTIFACT in "$TARBALL" "$ZIP"; do
+            if [ ! -f "$ARTIFACT" ]; then
+              echo "Expected artifact not found: $ARTIFACT" >&2
+              exit 1
+            fi
+          done
+          if [ "${{ github.event_name }}" = "push" ]; then
+            TAG="$GITHUB_REF_NAME"
+            if [ "$TAG" != "v${VERSION}" ]; then
+              echo "Tag ($TAG) does not match package.json version (v${VERSION})" >&2
+              exit 1
+            fi
+          else
+            TAG="v${VERSION}"
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "tarball=$TARBALL" >> "$GITHUB_OUTPUT"
+          echo "zip=$ZIP" >> "$GITHUB_OUTPUT"
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          TARBALL: ${{ steps.meta.outputs.tarball }}
+          ZIP: ${{ steps.meta.outputs.zip }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$TARBALL" "$ZIP" --clobber
+          else
+            gh release create "$TAG" "$TARBALL" "$ZIP" --title "$TAG" --generate-notes
+          fi

@@ -166,7 +166,8 @@ npm publish        # 需要 package.json 里没有 "private": true（本仓库�
 2. 用 PowerShell 的 `Parser::ParseFile` 逐个校验 `companion/*.ps1`——**漏掉 UTF-8 BOM 的中文乱码会在这里被挡住**；
 3. `npm pack` 出 `dsh-traffic-light-<版本>.tgz`，`git archive` 出离线 `dsh-traffic-light-<版本>.zip`；
 4. 检查标签与 `package.json` 版本是否一致（不一致直接失败，不会发错版）；
-5. `gh release create`（已存在则 `gh release upload --clobber`），附件就是上面两个包。
+5. 从 README 里这条版本的「更新日志」小节生成 Release 说明（没有对应小节时写一句兜底说明）；
+6. `gh release create`（已存在则 `gh release upload --clobber` + `gh release edit`），附件就是上面两个包。
 
 所以发版只要三步：
 
@@ -183,6 +184,10 @@ git push origin main --tags
 - 版本号与 README 更新日志、profile 里的安装来源一致（商店的 version-guard 会核对）
 
 ## 更新日志
+
+### 1.0.60
+
+发布流水线补一步：GitHub Release 的说明直接取自这一节（按版本号匹配本小节的正文），没写小节时用一句兜底文案。运行时行为无变化。
 
 ### 1.0.59
 

@@ -86,9 +86,32 @@ jobs:
           else
             TAG="v${VERSION}"
           fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "tarball=$TARBALL" >> "$GITHUB_OUTPUT"
           echo "zip=$ZIP" >> "$GITHUB_OUTPUT"
+
+      # Release notes are taken from the README changelog section for this version, so the
+      # Release page and the repo can never describe the same version differently.
+      - name: Build release notes from README
+        shell: bash
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          node -e '
+            const fs = require("fs");
+            const version = process.env.VERSION;
+            const lines = fs.readFileSync("README.md", "utf8").split(/\r?\n/);
+            const start = lines.findIndex((line) => line.trim() === "### " + version);
+            const body = [];
+            if (start >= 0) {
+              for (let i = start + 1; i < lines.length && !lines[i].startsWith("### "); i += 1) body.push(lines[i]);
+            }
+            const notes = body.join("\n").trim();
+            const full = notes ? "### " + version + "\n\n" + notes : "版本 " + version + "：详见仓库根 README 的更新日志。";
+            fs.writeFileSync("release-notes.md", full + "\n");
+            console.log(notes ? "notes: " + notes.length + " chars from README" : "notes: fallback text");
+          '
 
       - name: Create or update GitHub Release
         env:
@@ -99,6 +122,7 @@ jobs:
         run: |
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "$TARBALL" "$ZIP" --clobber
+            gh release edit "$TAG" --notes-file release-notes.md
           else
-            gh release create "$TAG" "$TARBALL" "$ZIP" --title "$TAG" --generate-notes
+            gh release create "$TAG" "$TARBALL" "$ZIP" --title "$TAG" --notes-file release-notes.md
           fi

@@ -4,7 +4,9 @@
     [double]$Opacity = 1,
     [int]$Width = 300,
     # 0 = the card grows with its rows (no scroll); >0 = stop growing at this height and scroll instead.
-    [int]$MaxHeight = 0
+    [int]$MaxHeight = 0,
+    # DSH 0.3 refuses cookie-less route calls; the host passes the shared token on the command line.
+    [string]$Token = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -188,6 +190,7 @@ function Invoke-State {
     $req = [System.Net.WebRequest]::Create($pollUrl)
     $req.Timeout = 900
     $req.Proxy = $null
+    if ($Token) { $req.Headers['x-traffic-light-token'] = $Token }
     $resp = $req.GetResponse()
     try {
         $reader = New-Object System.IO.StreamReader($resp.GetResponseStream(), [System.Text.Encoding]::UTF8)
@@ -206,6 +209,7 @@ function Invoke-Post($url, $payload) {
     $req.ContentType = 'application/json; charset=utf-8'
     $req.Timeout = 900
     $req.Proxy = $null
+    if ($Token) { $req.Headers['x-traffic-light-token'] = $Token }
     $req.ContentLength = $bytes.Length
     $stream = $req.GetRequestStream()
     $stream.Write($bytes, 0, $bytes.Length)

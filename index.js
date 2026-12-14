@@ -2,6 +2,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
+import { randomBytes } from 'node:crypto'
 
 /* The desktop card and the "bring the app to front" helper are PowerShell + WPF scripts.
    Everything else (state aggregation, HTTP routes, the in-app overlay) is platform neutral,
@@ -1521,6 +1522,58 @@ const clientReports = []
     }
   }
 
+  /* DSH 0.3 gates every named route behind 'required' authentication unless the route declares
+     otherwise: a request with no admitted peer is answered 401 before the handler runs. Browser
+     callers (the in-app overlay, served by this same web server) already carry the host's cookie,
+     but the desktop surfaces are PowerShell processes with no cookie jar — they present a shared
+     token instead. The token lives beside the read state so it survives reloads and restarts. */
+  const accessTokenPath = join(dataDir(), 'access-token')
+  const accessToken = (() => {
+    try {
+      const stored = readFileSync(accessTokenPath, 'utf8').trim()
+      if (stored.length >= 32) return stored
+    } catch {
+      /* first run after the upgrade: mint one below */
+    }
+    const fresh = randomBytes(24).toString('hex')
+    try {
+      mkdirSync(dirname(accessTokenPath), { recursive: true })
+      writeFileSync(accessTokenPath, fresh, { mode: 0o600 })
+    } catch {
+      /* an unwritable profile still works for this process's lifetime */
+    }
+    return fresh
+  })()
+
+  const headerOf = (request, name) => {
+    try {
+      const headers = request?.headers
+      if (!headers) return ''
+      if (typeof headers.get === 'function') return String(headers.get(name) ?? '')
+      const wanted = String(name).toLowerCase()
+      for (const [key, value] of Object.entries(headers)) {
+        if (String(key).toLowerCase() !== wanted) continue
+        if (Array.isArray(value)) return String(value[0] ?? '')
+        return String(value ?? '')
+      }
+    } catch {
+      /* a malformed header object must never fail a request */
+    }
+    return ''
+  }
+
+  /* Runs inline while the request is admitted, so it must never throw. No token means "fall
+     back to the normal rule": the overlay's cookie keeps working, and an anonymous caller is
+     still refused by the web server itself. */
+  const routeAuth = (request) => {
+    try {
+      if (accessToken && headerOf(request, 'x-traffic-light-token') === accessToken) return 'anonymous'
+    } catch {
+      /* fall through to the cookie path */
+    }
+    return 'required'
+  }
+
   /* Each desktop surface polls with ?who=card|tray|edge&pid=<pid>. That both proves the child
      is alive (its process may be gone while we still hold a handle) and lets /state show the
      real pid instead of guessing. */
@@ -1541,6 +1594,7 @@ const clientReports = []
   ctx.effect(() =>
     ctx.webServer.register({
       kind: 'exact',
+      auth: routeAuth,
       path: statePath,
       handler: (req, res) => {
         touchSurface(req)
@@ -1560,6 +1614,7 @@ const clientReports = []
   ctx.effect(() =>
     ctx.webServer.register({
       kind: 'exact',
+      auth: routeAuth,
       path: readPath,
       handler: async (req, res) => {
         if (req.method !== 'POST') {
@@ -1601,6 +1656,7 @@ const clientReports = []
   ctx.effect(() =>
     ctx.webServer.register({
       kind: 'exact',
+      auth: routeAuth,
       path: focusPath,
       handler: async (req, res) => {
         if (req.method !== 'POST') {
@@ -1630,6 +1686,7 @@ const clientReports = []
   ctx.effect(() =>
     ctx.webServer.register({
       kind: 'exact',
+      auth: routeAuth,
       path: ackPath,
       handler: async (req, res) => {
         if (req.method !== 'POST') {
@@ -1654,6 +1711,7 @@ const clientReports = []
   ctx.effect(() =>
     ctx.webServer.register({
       kind: 'exact',
+      auth: routeAuth,
       path: reportPath,
       handler: async (req, res) => {
         if (req.method !== 'POST') {
@@ -1679,6 +1737,7 @@ const clientReports = []
   ctx.effect(() =>
     ctx.webServer.register({
       kind: 'exact',
+      auth: routeAuth,
       path: desktopPath,
       handler: async (req, res) => {
         if (req.method !== 'POST') {
@@ -1801,6 +1860,7 @@ const clientReports = []
   ctx.effect(() =>
     ctx.webServer.register({
       kind: 'exact',
+      auth: routeAuth,
       path: debugPath,
       handler: async (req, res) => {
         if (req.method !== 'POST') {
@@ -1846,6 +1906,7 @@ const clientReports = []
   ctx.effect(() =>
     ctx.webServer.register({
       kind: 'exact',
+      auth: routeAuth,
       path: debugClearPath,
       handler: (req, res) => {
         if (req.method !== 'POST') {
@@ -1871,6 +1932,7 @@ const clientReports = []
   ctx.effect(() =>
     ctx.webServer.register({
       kind: 'exact',
+      auth: routeAuth,
       path: permissionPath,
       handler: async (req, res) => {
         if (req.method !== 'POST') {
@@ -1901,6 +1963,7 @@ const clientReports = []
   ctx.effect(() =>
     ctx.webServer.register({
       kind: 'exact',
+      auth: routeAuth,
       path: questionPath,
       handler: async (req, res) => {
         if (req.method !== 'GET') {
@@ -1946,6 +2009,7 @@ const clientReports = []
   ctx.effect(() =>
     ctx.webServer.register({
       kind: 'exact',
+      auth: routeAuth,
       path: eventsPath,
       handler: async (req, res) => {
         if (req.method !== 'GET') {
@@ -2182,6 +2246,8 @@ const clientReports = []
       script,
       '-BaseUrl',
       url,
+      '-Token',
+      accessToken,
       '-RefreshMs',
       String(Number(windowConfig.refreshMs) || 1000),
       '-Opacity',
@@ -2282,6 +2348,8 @@ const clientReports = []
           script,
           '-BaseUrl',
           url,
+          '-Token',
+          accessToken,
           '-RefreshMs',
           String(Number(windowConfig.refreshMs) || 1000),
         ],
@@ -2365,6 +2433,8 @@ const clientReports = []
           script,
           '-BaseUrl',
           url,
+          '-Token',
+          accessToken,
           '-RefreshMs',
           String(Number(windowConfig.refreshMs) || 1000),
           '-Thickness',

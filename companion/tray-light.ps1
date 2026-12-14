@@ -1,6 +1,8 @@
 ﻿param(
     [string]$BaseUrl = 'http://127.0.0.1:3080/api/traffic-light/state',
-    [int]$RefreshMs = 1000
+    [int]$RefreshMs = 1000,
+    # DSH 0.3 refuses cookie-less route calls; the host passes the shared token on the command line.
+    [string]$Token = ''
 )
 
 # Windows notification-area (tray) lamp for DeepSeek Harness sessions.
@@ -60,6 +62,7 @@ function Invoke-State {
     $req = [System.Net.WebRequest]::Create($script:pollUrl)
     $req.Timeout = 4000
     $req.Proxy = $null
+    if ($Token) { $req.Headers['x-traffic-light-token'] = $Token }
     $resp = $req.GetResponse()
     try {
         $stream = $resp.GetResponseStream()
@@ -82,6 +85,7 @@ function Invoke-Post($url, $payload) {
     $req.ContentType = 'application/json; charset=utf-8'
     $req.Timeout = 3000
     $req.Proxy = $null
+    if ($Token) { $req.Headers['x-traffic-light-token'] = $Token }
     $req.ContentLength = $bytes.Length
     $stream = $req.GetRequestStream()
     try {

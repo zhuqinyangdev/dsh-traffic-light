@@ -7,7 +7,9 @@
     # blinks instead of seconds keeps the rhythm honest: you always see whole pulses, never a
     # pulse cut in half.
     [int]$Flashes = 2,
-    [double]$Opacity = 1.0
+    [double]$Opacity = 1.0,
+    # DSH 0.3 refuses cookie-less route calls; the host passes the shared token on the command line.
+    [string]$Token = ''
 )
 
 # Screen-edge alert for DeepSeek Harness sessions.
@@ -206,6 +208,7 @@ function Invoke-State {
     $request = [System.Net.WebRequest]::Create($script:pollUrl)
     $request.Proxy = $null
     $request.Timeout = 4000
+    if ($Token) { $request.Headers['x-traffic-light-token'] = $Token }
     $response = $request.GetResponse()
     try {
         $stream = $response.GetResponseStream()

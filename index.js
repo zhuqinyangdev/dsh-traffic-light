@@ -110,6 +110,10 @@ const DEFAULTS = Object.freeze({
   reconcileMs: 10_000,
   staleIdleMs: 12 * 60 * 60_000,
   maxEntries: 60,
+  /* A Turn that ends within this window after you answered one of its questions (or a plan
+     review) is not painted green: it is the "ask, then wrap up" tail of the very Turn that only
+     asked, and the green flash that follows a click reads as noise. 0 disables the rule. */
+  answerQuietMs: 20_000,
   sortOrder: 'asc',
   desktopWindow: Object.freeze({
     enabled: true,
@@ -309,6 +313,14 @@ export function apply(ctx, rawConfig) {
   }
   config.recentCount = countOf(config.recentCount, DEFAULTS.recentCount, 0)
   config.maxLights = countOf(config.maxLights, DEFAULTS.maxLights, 1)
+  /* Milliseconds: same forgiving parse, but the ceiling is minutes, not 50. */
+  const millisOf = (value, fallback, max) => {
+    if (value == null) return fallback
+    const parsed = Number(value)
+    if (!Number.isFinite(parsed)) return fallback
+    return Math.min(max, Math.max(0, Math.trunc(parsed)))
+  }
+  config.answerQuietMs = millisOf(config.answerQuietMs, DEFAULTS.answerQuietMs, 300_000)
   const windowConfig = { ...DEFAULTS.desktopWindow, ...((rawConfig ?? {}).desktopWindow ?? {}) }
   const lights = new Map()
   const titles = new Map()
@@ -448,6 +460,13 @@ const clientReports = []
            running state are historical facts rather than guesses. */
         scanned: false,
         endedReason: null,
+        /* When a human settled a question or a plan review, and in which Turn. A Turn that
+           ends soon afterwards is that same asking Turn finishing, not fresh work. */
+        answeredAt: null,
+        answeredTurn: null,
+        /* Tool calls seen after that answer: a Turn that ran tools after your answer did real
+           work even when it ends quickly, so it keeps its green completion. */
+        workAfterAnswer: 0,
       }
       lights.set(id, light)
     }
@@ -716,6 +735,9 @@ const clientReports = []
         light.error = null
         light.warning = null
         light.endedReason = null
+        light.answeredAt = null
+        light.answeredTurn = null
+        light.workAfterAnswer = 0
         /* A new Turn means whatever permission refusal the user was looking at has been
            dealt with (a fresh message cannot start while the session is blocked on one). */
         light.permission = null
@@ -729,6 +751,7 @@ const clientReports = []
         break
       case 'tool/call':
         light.running = true
+        if (light.answeredAt != null) light.workAfterAnswer += 1
         light.tool = data.name ?? null
         light.toolSince = nowMs()
         /* `user-questions/request` sometimes arrives without an `agent`, so the waiting
@@ -864,7 +887,30 @@ const clientReports = []
         if (reason.kind === 'completed') {
           light.completedAt = endedAt
           light.warning = null
-          if (!light.waiting) setState(light, STATE.DONE)
+          /* `ask_user_question` usually keeps its Turn alive: the answer resumes that same
+             Turn, the model wraps up in a few seconds and the Turn completes. Painting that
+             green made every answered question end in a "done" flash. Healthier: a Turn whose
+             only remaining work was to acknowledge the answer slips straight to idle. */
+          const quietTail =
+            config.answerQuietMs > 0 &&
+            light.answeredAt != null &&
+            light.workAfterAnswer === 0 &&
+            (light.answeredTurn == null || data.turn == null || Number(light.answeredTurn) === Number(data.turn)) &&
+            endedAt - light.answeredAt <= config.answerQuietMs
+          recordProbe('turn-end', {
+            id: String(id).slice(-8),
+            turn: data.turn ?? null,
+            answeredTurn: light.answeredTurn ?? null,
+            answeredMs: light.answeredAt == null ? null : endedAt - light.answeredAt,
+            workAfterAnswer: light.workAfterAnswer,
+            quiet: quietTail,
+          })
+          if (!light.waiting && quietTail) {
+            recordProbe('answer-quiet', { id: String(id).slice(-8), ms: endedAt - light.answeredAt })
+            setState(light, STATE.IDLE)
+          } else if (!light.waiting) {
+            setState(light, STATE.DONE)
+          }
         } else if (reason.kind === 'error') {
           light.completedAt = endedAt
           light.error = errorText(reason.error)
@@ -883,6 +929,9 @@ const clientReports = []
           light.completedAt = endedAt
           setState(light, STATE.IDLE)
         }
+        light.answeredAt = null
+        light.answeredTurn = null
+        light.workAfterAnswer = 0
         break
       }
       default:
@@ -916,6 +965,11 @@ const clientReports = []
 
   const clearWaiting = (light, why = '?') => {
     if (!light) return
+    if (why === 'answered' && light.waiting) {
+      light.answeredAt = nowMs()
+      light.answeredTurn = light.turn ?? null
+      light.workAfterAnswer = 0
+    }
     if (light.waiting) {
       recordProbe('clear', {
         id: String(light.sessionId).slice(-8),
@@ -938,6 +992,13 @@ const clientReports = []
      grey — the row would go from "needs you" to "not running" without ever being yellow. */
   const waitingOff = (light) => {
     if (!light) return
+    /* Closing a wait because its call returned settles a human question, so the same
+       "this Turn only asked" stamp applies as on the explicit answer path. */
+    if (light.waiting && (light.waiting.kind === 'question' || light.waiting.kind === 'plan')) {
+      light.answeredAt = nowMs()
+      light.answeredTurn = light.turn ?? null
+      light.workAfterAnswer = 0
+    }
     light.waiting = null
     if (light.state === STATE.WAITING) {
       setState(light, light.running ? STATE.RUNNING : light.error ? STATE.ERROR : STATE.IDLE)

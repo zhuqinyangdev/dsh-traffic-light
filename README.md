@@ -81,6 +81,7 @@ plugin_manager action=install_bundle target=E:\Data\DeepSeek\dsh-traffic-light
 | `staleIdleMs` | `43200000` | 空闲且不在 live 注册表里的灯多久后从内存移除（默认 12 小时，历史会话才能留在「最近的会话」里） |
 | `maxEntries` | `60` | 端点最多返回多少会话 |
 | `sortOrder` | `asc` | 组内排序方向：按"用时"（运行中=用时、等你处理=已等、刚完成=本轮耗时）升序 `asc` 或降序 `desc` |
+| `answerQuietMs` | `20000` | 你回答完问题（或批准一次计划）后，同一个 Turn 若在这么多毫秒内以「完成」收尾，灯直接归为空闲、不点绿灯（那只是"我把话答了"，不是"活干完了"）；`0` = 关闭这条规则 |
 | `desktopWindow.enabled` | `true` | 是否自动拉起桌面小窗 |
 | `desktopWindow.refreshMs` | `1000` | 小窗轮询间隔 |
 | `desktopWindow.opacity` | `1` | 小窗卡片背景初始不透明度（只影响背景，文字始终实色；右键菜单改动会持久化并覆盖它） |
@@ -184,6 +185,12 @@ git push origin main --tags
 - 版本号与 README 更新日志、profile 里的安装来源一致（商店的 version-guard 会核对）
 
 ## 更新日志
+
+### 1.0.62
+
+- **修「回答完 AI 的问题之后屏幕会闪一下绿色」**。`ask_user_question` 并不结束当前这一轮：你点完选项，同一个 Turn 恢复继续，模型补一两句收尾，然后 `turn/end` 以 `completed` 结束——按原来的规则这时就该点绿灯，于是每次答题之后都会闪一次「已完成」。可对用户来说那不是"干完活了"，只是"我把话答了"。
+- 现在宿主会记住「这一轮里刚有人回答过问题 / 批准过计划」的时刻与轮次：如果同一个 Turn 在 `answerQuietMs`（默认 20 秒）内以 `completed` 收尾，灯直接归为「空闲」，不点绿灯、不加未读、也不触发屏幕边缘光晕和托盘/小窗的绿色闪烁。
+- 答完之后这一轮又跑了超过 20 秒才结束的，仍然照常点绿灯（那是真的干完了一轮活）。把 `answerQuietMs` 设为 `0` 可以关掉这条规则。
 
 ### 1.0.61
 
